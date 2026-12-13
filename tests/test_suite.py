@@ -25,12 +25,13 @@ harvest = load_script("harvest.py")
 
 class BuildClashTests(unittest.TestCase):
     def test_parse_rows_filters_sorts_and_deduplicates_ip(self):
-        raw = """* comment
-#HostName,IP,CountryShort,Score,Speed,NumVpnSessions
-#a,1.2.3.4,JP,10,2,3
-#b,1.2.3.4,JP,9,9,1
-#c,2.3.4.5,KR,99,1,1
-#bad,3.4.5.6,JP,no,1,1
+        raw = """*vpn_servers
+#HostName,IP,CountryShort,Score,Speed,NumVpnSessions,OpenVPN_ConfigData_Base64
+a,1.2.3.4,JP,10,2,3,AA==
+b,1.2.3.4,JP,9,9,1,AA==
+c,2.3.4.5,KR,99,1,1,AA==
+bad,3.4.5.6,JP,no,1,1,AA==
+*
 """
         rows = bc.parse_rows(raw, "JP")
         self.assertEqual([(r[0], r[3]["HostName"]) for r in rows], [(10, "a")])
@@ -66,7 +67,7 @@ class BuildClashTests(unittest.TestCase):
             bc.parse_ovpn("not base64!")
 
     def test_build_country_pool_empty_and_invalid_candidate(self):
-        rows = bc.build_country_pool("#HostName,IP,CountryShort,Score,Speed,NumVpnSessions,OpenVPN_ConfigData_Base64\n", "JP", 4, 1, False)
+        rows = bc.build_country_pool("#HostName,IP,CountryShort,Score,Speed,NumVpnSessions,OpenVPN_ConfigData_Base64\nkr1,2.3.4.5,KR,10,2,3,AA==\n", "JP", 4, 1, False)
         self.assertEqual(rows[:3], ([], [], []))
 
     def test_load_ur_proxy_precedence_and_secret_file_warning(self):
@@ -84,8 +85,12 @@ class BuildClashTests(unittest.TestCase):
     def test_fetch_csv_local_and_online_failure_offline_mock(self):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "csv"
+            path.write_text("#HostName,IP,CountryShort,Score,Speed,NumVpnSessions,OpenVPN_ConfigData_Base64\na,1.2.3.4,JP,10,2,3,AA==\n")
+            self.assertIn("a,1.2.3.4", bc.fetch_csv_text(str(path)))
             path.write_bytes(b"abc\xff")
-            self.assertEqual(bc.fetch_csv_text(str(path)), "abc\ufffd")
+            with mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    bc.fetch_csv_text(str(path))
         with mock.patch.object(bc.urllib.request, "urlopen", side_effect=OSError("offline")), mock.patch("sys.stderr"):
             with self.assertRaises(SystemExit) as caught:
                 bc.fetch_csv_text(None)

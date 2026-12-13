@@ -13,7 +13,9 @@ Every run rebuilds the gateway's Mihomo config from live-tested nodes:
   2. connection-test every candidate with the real openvpn binary
      (--concurrency parallel, --test-timeout each) and ip-api check them
      (proxy/hosting flags, via build_clash.ip_check)
-  3. admit only: tested-alive AND hosting=false. proxy=false ranks first,
+  3. pin-eligible only: tested-alive AND hosting=false. Unknown-verdict
+     alive nodes (ip-api partial failure) join the preferred pool demoted
+     after known-good nodes but can never pin. proxy=false ranks first,
      then proxy=true; ties broken by accumulated alive_count (state file)
      then VPN Gate Score -- the pool is *grown*, not re-picked from scratch
   4. build the full gateway config: preferred tier (harvested nodes) +
@@ -102,10 +104,21 @@ def log(msg):
 
 
 def write_private_file(path, text, encoding=None):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding=encoding) as f:
-        f.write(text)
+    """Atomic 0600 write: same-dir temp file + os.replace, so a crash
+    mid-write never leaves a truncated credential-bearing file and an
+    existing loose-mode file is replaced, not truncated in place."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=directory)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding=encoding) as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 # ---------------- OpenVPN liveness test (reference client) ----------------
@@ -250,6 +263,11 @@ def proxy_block(name, r):
     except Exception:
         return None
     if not o["server"] or not o["ca"]:
+        return None
+    proto = o["proto"] or ""
+    if not (proto.startswith("tcp") or proto.startswith("udp")):
+        return None
+    if not (o["port"] and 1 <= o["port"] <= 65535):
         return None
     if not all(bc.safe_token(o[k]) for k in ("server", "cipher", "auth")):
         return None
@@ -434,7 +452,9 @@ def load_state():
 
 def save_state(state):
     tmp = "%s.tmp.%d" % (STATE_PATH, os.getpid())
-    with open(tmp, "w") as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as f:
         json.dump(state, f, ensure_ascii=False, indent=1)
     os.replace(tmp, STATE_PATH)
 
@@ -548,7 +568,7 @@ def _exit_ok(ip, country):
     try:
         import urllib.request
         req = urllib.request.Request(
-            "http://ip-api.com/json/%s?fields=status,countryCode,hosting" % ip)
+            bc.ip_api_url("/json/%s?fields=status,countryCode,hosting" % ip))
         with urllib.request.urlopen(req, timeout=10) as resp:
             d = json.loads(resp.read().decode("utf-8", errors="replace"))
         return (d.get("status") == "success"
@@ -628,6 +648,26 @@ def _systemctl_restart():
         log("WARN: systemctl restart failed/timed out: %s" % e)
         return False
 
+def _atomic_copy_private(src, dst):
+    """Copy src onto dst atomically (same-dir temp + os.replace) at
+    mode 0600 -- configs carry listener passwords, and a copy killed
+    mid-way must never leave a truncated active config."""
+    tmp = "%s.tmp.%d" % (dst, os.getpid())
+    try:
+        with open(src, "rb") as fsrc:
+            data = fsrc.read()
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fdst:
+            fdst.write(data)
+            fdst.flush()
+            os.fsync(fdst.fileno())
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def activate():
     try:
         r = subprocess.run([MIHOMO, "-t", "-d", DIR, "-f", NEWCFG],
@@ -635,20 +675,25 @@ def activate():
     except subprocess.TimeoutExpired:
         log("FAIL: config validation timed out")
         return False
+    except OSError as e:
+        log("FAIL: cannot run mihomo for validation (%s); keeping old config" % e)
+        return False
     if r.returncode != 0:
         log("FAIL: mihomo -t rejected new config; keeping old config. %s"
             % (r.stdout + r.stderr).strip()[:300])
         return False
     had_config = os.path.exists(CONFIG)
     if had_config:
-        backup_tmp = CONFIG + ".bak.tmp.%d" % os.getpid()
         try:
-            shutil.copy2(CONFIG, backup_tmp)
-            os.replace(backup_tmp, CONFIG + ".bak")
-        finally:
-            if os.path.exists(backup_tmp):
-                os.unlink(backup_tmp)
+            _atomic_copy_private(CONFIG, CONFIG + ".bak")
+        except OSError as e:
+            log("FAIL: cannot back up current config (%s); not swapping" % e)
+            return False
     os.replace(NEWCFG, CONFIG)
+    try:
+        os.chmod(CONFIG, 0o600)
+    except OSError:
+        pass
     if NO_RESTART:
         log("OK: config validated and swapped (restart skipped by "
             "--no-restart; restart your supervisor yourself)")
@@ -665,11 +710,32 @@ def activate():
         return True
     log("FAIL: restart or active check failed; rolling back")
     if had_config:
-        rollback_tmp = CONFIG + ".rollback.tmp.%d" % os.getpid()
-        shutil.copy2(CONFIG + ".bak", rollback_tmp)
-        os.replace(rollback_tmp, CONFIG)
+        try:
+            _atomic_copy_private(CONFIG + ".bak", CONFIG)
+        except OSError as e:
+            log("FAIL: rollback could not restore old config (%s); "
+                "new config left in place, service state unverified" % e)
+            return False
         if not _systemctl_restart():
             log("FAIL: restored config but rollback restart failed")
+        else:
+            try:
+                back = subprocess.run(["systemctl", "is-active", "--quiet",
+                                       SERVICE], timeout=30).returncode == 0
+            except Exception:
+                back = False
+            log("rollback restart %s" % ("active" if back else
+                                         "done but service not active"))
+    else:
+        # First install: no old config to restore. Move the failed new
+        # config back to the pending slot so a later manual service
+        # start does not pick up a config that never came up cleanly.
+        try:
+            os.replace(CONFIG, NEWCFG)
+            log("FAIL: first-install activation failed; new config moved "
+                "back to %s, no active config left behind" % NEWCFG)
+        except OSError as e:
+            log("FAIL: could not move failed first-install config back (%s)" % e)
     return False
 
 
@@ -737,16 +803,26 @@ def harvest_country(raw, country, state):
                 -int(nodes_state.get(r["IP"], {}).get("alive_count", 0)),
                 -item[0])
 
+    # Known-good (alive + hosting=false) is the only pin-eligible tier.
+    # Unknown-verdict alive nodes (ip-api partial failure) are NOT
+    # dropped from the preferred pool: they rank after every known-good
+    # node as a demoted tier, but they can never become the pin, whose
+    # hosting status must be known. Hosting=true stays excluded.
     admitted = [x for x in cand
                 if results[x[3]["IP"]][0]
                 and verdicts.get(x[3]["IP"])
                 and not verdicts[x[3]["IP"]]["hosting"]]
     admitted.sort(key=_admit_key)
+    unknown_alive = [x for x in cand
+                     if results[x[3]["IP"]][0]
+                     and not verdicts.get(x[3]["IP"])]
+    unknown_alive.sort(key=_admit_key)
     ip_pass = sum(1 for x in cand
                   if verdicts.get(x[3]["IP"])
                   and not verdicts[x[3]["IP"]]["hosting"])
-    log("ip-pass (hosting=false): %d; admitted (alive+pass): %d"
-        % (ip_pass, len(admitted)))
+    log("ip-pass (hosting=false): %d; admitted (alive+pass): %d; "
+        "unknown-verdict alive (demoted, pin-ineligible): %d"
+        % (ip_pass, len(admitted), len(unknown_alive)))
 
     # --- pinned target: switch ONLY when dead/delisted ---
     pinned = state.get("pinned_by_country", {}).get(country)
@@ -806,8 +882,9 @@ def harvest_country(raw, country, state):
             % (country, old_ip, cr["IP"], switch_reason))
         pin_row = chosen_pin
 
-    # --- preferred pool: top TOP_N admitted, pin guaranteed a slot ---
-    preferred = admitted[:TOP_N]
+    # --- preferred pool: top TOP_N, known-good first then demoted
+    # unknown-verdict nodes filling remaining slots; pin guaranteed ---
+    preferred = (admitted + unknown_alive)[:TOP_N]
     pref_ips = {x[3]["IP"] for x in preferred}
     if pin_row is not None and pin_row[3]["IP"] not in pref_ips:
         preferred.append(pin_row)
@@ -823,8 +900,13 @@ def harvest_country(raw, country, state):
     if not blocks:
         log("ERROR: %s preferred pool rendered empty" % country)
         return None
+    if pinned["name"] not in pool_names:
+        log("ERROR: %s pinned node did not render into the pool" % country)
+        return None
     stats = {"candidates": len(cand), "alive": len(alive_ips),
              "ip_pass": ip_pass, "admitted": len(admitted),
+             "unknown_demoted": sum(1 for x in preferred
+                                    if not verdicts.get(x[3]["IP"])),
              "pool": len(pool_names), "pinned": pinned["ip"]}
     return blocks, pool_names, pinned["name"], stats
 
@@ -842,6 +924,11 @@ def run(args):
         state["pinned_by_country"] = {cc: legacy}
         log("migrated legacy pinned %s -> pinned_by_country[%s]"
             % (legacy.get("ip"), cc))
+    # Snapshot pin state: if activation fails the old config keeps
+    # running, so the recorded pins must stay the old ones too.
+    import copy
+    pins_snapshot = copy.deepcopy(state.get("pinned_by_country"))
+    legacy_snapshot = copy.deepcopy(state.get("pinned"))
     raw = bc.fetch_csv_text(None)
     pref_by_country, pins, all_stats = {}, {}, {}
     for country in COUNTRIES:
@@ -873,8 +960,13 @@ def run(args):
         log("FAIL: build_clash.py failed; keeping old config. %s"
             % (r.stderr or "")[:300])
         return 1
-    std_text = open(STD_POOL, encoding="utf-8").read()
-    backup_ids = set(json.loads(r.stdout)["backup_names"])
+    try:
+        with open(STD_POOL, encoding="utf-8") as f:
+            std_text = f.read()
+        backup_ids = set(json.loads(r.stdout)["backup_names"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log("FAIL: build_clash.py output unusable (%s); keeping old config" % e)
+        return 1
     backup = [(n, b) for (n, b) in extract_blocks(std_text) if n in backup_ids]
     backup_names = [n for (n, _) in backup]
     backup_blocks = [b for (_, b) in backup]
@@ -906,23 +998,48 @@ def run(args):
                                 backup_names, pins, ss_pw, pin_pws,
                                 ur_block, ur_pw)
     write_private_file(NEWCFG, text, encoding="utf-8")
-    write_client_files(ss_pw, pin_pws, ur_pw)
-    log("client entries written to %s" % DIR)
     ok = activate()
-    # keep legacy "pinned" pointing at first country's pin for old tooling
-    first_pin = state.get("pinned_by_country", {}).get(COUNTRIES[0])
-    if first_pin:
-        state["pinned"] = first_pin
+    publish_failed = False
+    if ok:
+        # Publish client files + explicit passwords only once the new
+        # config is actually live; on failure the running config, the
+        # client files, the password files and the pin state all stay
+        # at the previous generation.
+        try:
+            if args.ss_password:
+                save_explicit_password(os.path.join(DIR, "sspass.txt"),
+                                       args.ss_password)
+            if args.pin_password and COUNTRIES[0] in pin_pws:
+                save_explicit_password(
+                    os.path.join(DIR, "sspass-pinned.txt"),
+                    args.pin_password)
+            write_client_files(ss_pw, pin_pws, ur_pw)
+            log("client entries written to %s" % DIR)
+        except OSError as e:
+            log("FAIL: config activated but publishing client files "
+                "failed (%s); client files may be stale" % e)
+            publish_failed = True
+    if not ok:
+        if pins_snapshot is None:
+            state.pop("pinned_by_country", None)
+        else:
+            state["pinned_by_country"] = pins_snapshot
+        state["pinned"] = legacy_snapshot
+    else:
+        # keep legacy "pinned" pointing at first country's pin
+        first_pin = state.get("pinned_by_country", {}).get(COUNTRIES[0])
+        if first_pin:
+            state["pinned"] = first_pin
     save_state(state)
     for country, stats in all_stats.items():
         log("pool[%s]: %s" % (country,
                               ", ".join(pref_by_country[country][1])))
         log("harvest done[%(country)s]: candidates=%(candidates)d alive=%(alive)d "
-            "ip_pass=%(ip_pass)d admitted=%(admitted)d pool=%(pool)d "
+            "ip_pass=%(ip_pass)d admitted=%(admitted)d unknown_demoted=%(unknown_demoted)d pool=%(pool)d "
             "pinned=%(pinned)s" % dict(stats, country=country))
     log("harvest done: countries=%s activated=%s"
         % (",".join(all_stats), ok))
-    return 0 if ok else 1
+    return 0 if (ok and not publish_failed) else 1
 
 
 def main():

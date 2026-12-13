@@ -34,7 +34,7 @@ on their own machine / their own Cloudflare account.
 | Traffic exits via a volunteer node | That is the product: the exit IP is a Japanese household line | User traffic goes device → front hop → volunteer node → internet. The volunteer node operator can see destination IPs like any VPN provider; use TLS everywhere (normal web traffic already does). We do not operate, select-for-you, or monitor these nodes beyond liveness checks |
 | Fetch the VPN Gate node list | The pool source | HTTPS only, no plaintext fallback; the list is a public academic project (University of Tsukuba) |
 | Optional URnetwork fallback proxy (v0.5.0) | Stability tier when all JP/KR pools are down or another country is needed | The user registers **their own** URnetwork account and stores the hosted-proxy URL (a credential) in a local `0600` file; scripts only read it to generate the fallback exit. Nothing is sent to us; no credential is committed to this repo. Exit purity is checked via ip-api through the proxy; `hosting=true` drops/aborts it. Pinned entries never route via UR |
-| Query ip-api.com for node ranking | Screen out datacenter IPs so the exit stays residential | Only candidate node IPs are sent, in batch; no user data. This is the one plaintext-HTTP call (free tier); it carries no credentials and only affects ranking |
+| Query ip-api.com for node ranking | Screen out datacenter IPs so the exit stays residential | Only candidate node IPs are sent, in batch; no user data. This is the one plaintext-HTTP call (free tier; HTTPS needs a paid ip-api key -- set VPNGATE_IP_API_KEY to move it to HTTPS); it carries no credentials, but verdicts affect ranking and pinned-node admission |
 
 | 动作 | 为什么必要 | 数据去向 |
 |---|---|---|
@@ -45,7 +45,7 @@ on their own machine / their own Cloudflare account.
 | 流量经志愿者节点出口 | 这就是产品本身：出口 IP 是日本/韩国居民宽带 | 设备 → 前置 → 志愿者节点 → 互联网。节点运营者能看到目标 IP，与任何 VPN 服务商相同；正常网页流量已有 TLS。我们不运营、不监控这些节点，只做存活检测 |
 | 拉 VPN Gate 节点清单 | 池子来源 | 只走 HTTPS、无明文兜底；清单是筑波大学公开学术项目 |
 | 可选 URnetwork 兜底代理（v0.5.0） | 日韩池全灭或需其他国家时的稳定层 | 使用者注册**自己的** URnetwork 账号，托管代理 URL（即凭据）存本地 `0600` 文件；脚本只读它生成兜底出口，不向我们发送任何东西，凭据不进仓库。经代理查 ip-api 验出口纯净度，`hosting=true` 丢弃/中止。钉死入口永不走 UR |
-| 查 ip-api.com 给节点排位 | 剔除机房 IP，保证出口是家宽 | 只发送候选节点 IP（批量），无用户数据。这是唯一明文 HTTP 调用（免费档），不带凭据，只影响排位 |
+| 查 ip-api.com 给节点排位 | 剔除机房 IP，保证出口是家宽 | 只发送候选节点 IP（批量），无用户数据。这是唯一明文 HTTP 调用（免费档；HTTPS 需付费 ip-api key，设 VPNGATE_IP_API_KEY 可切 HTTPS），不带凭据，但判定影响排位与钉死准入 |
 
 ## Hardening already in the code / 代码里已有的防护
 

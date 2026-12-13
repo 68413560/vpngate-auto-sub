@@ -69,7 +69,7 @@ Modes 2 and 5 give you three entries: an **auto-pool entry** for everyday use (n
 - **The node list is public, and IPs get flagged.** VPN Gate is a public academic project (University of Tsukuba); its node list is open, and risk databases ingest it. The `public-vpn` segment (the university's shared relays, tens of thousands of users per IP) is heavily flagged and is kept only as a last-resort fallback. Even clean-looking residential IPs can score anywhere from "very pure" to medium risk depending on the checker. Don't treat a pool IP as a long-term identity, and don't expect streaming unlocks — no such promise is made.
 - **Pinned-entry dropouts are mitigated, not cured.** Mihomo's OpenVPN outbound can be dropped by the peer after roughly a minute; the pinned entry now sits behind a single-node fallback group with health checks that force a redial, but a short stall is still possible. This is a workaround, not a root fix.
 - **Direct connection from mainland China will mostly fail.** The OpenVPN handshake is interfered with; that's expected, not a config error. Modes 1, 2, 4, and 5 exist to initiate the handshake from overseas.
-- Node source: VPN Gate's public list. IP classification: ip-api.com (`proxy`/`hosting` fields; note the free tier is plain HTTP and is used for ranking only).
+- Node source: VPN Gate's public list. IP classification: ip-api.com (`proxy`/`hosting` fields; note the free tier is plain HTTP; set VPNGATE_IP_API_KEY for HTTPS).
 
 ## Troubleshooting
 

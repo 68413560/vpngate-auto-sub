@@ -23,7 +23,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
 - **部署 Cloudflare Worker**（形态四）：用使用者自己的 token 部署到使用者自己的账号当前置；Worker 只转发字节不记录流量（`templates/worker-front.js` 约百行可读）。
 - **流量经志愿者节点**：产品本身。节点运营者能看到目标 IP，与任何 VPN 服务商相同；正常流量已有 TLS。我们不运营不监控节点，只测活。
 - **不可信输入防护**：节点配置来自公开清单按敌意输入处理——测活前剔除 `script-security`/`up`/`plugin`/`management` 等危险 OpenVPN 指令，openvpn 强制 `--script-security 0`；清单只走 HTTPS；钉死入口经 `https://api.ipify.org` 校验真实出口；组全灭 `REJECT` 不漏直连；主机名白名单清洗防 YAML 注入。
-- **唯一明文 HTTP**：ip-api.com 批量查候选节点 IP 排位（免费档），只发节点 IP、无用户数据无凭据，只影响排位。
+- **唯一明文 HTTP**：ip-api.com 批量查候选节点 IP（免费档），只发节点 IP、无用户数据无凭据；判定影响排位与钉死准入，介意者设 `VPNGATE_IP_API_KEY`（付费 key）切 HTTPS。
 - **可选 URnetwork 兜底**：使用者自愿注册自己的 URnetwork 账号、把托管代理 URL 存本地 `0600` 文件；脚本只读该文件生成兜底出口，凭据不进仓库不外发。不注册则完全不启用。
 - **不做什么**：不收集/上传/回传用户数据，无后门无远程控制不自我更新，不代注册账号不收集凭据，不承诺解锁流媒体或过风控（志愿者 IP 在公开清单上可能被标记）。
 

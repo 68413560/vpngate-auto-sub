@@ -2,6 +2,8 @@
 
 中文 | [English](README.en.md) · 版本 v0.5.0
 
+[![GitHub stars](https://img.shields.io/github/stars/erick-hj010/vpngate-auto-sub?cacheSeconds=60)](https://github.com/erick-hj010/vpngate-auto-sub/stargazers)
+
 把 VPN Gate 的公开志愿者节点，变成能长期用的日韩家庭宽带出口：JP+KR 双池自动筛选、实测存活、自动换班、自动保鲜，每国一个钉死入口。出口是日本/韩国居民家的宽带，不是机房 IP。覆盖日韩两国（俄泰小池备胎可选）；可选 URnetwork 兜底出口——池全灭或需日韩以外国家时明示降级（免费邮箱注册、免费档 30 GiB/天，慢、IP 不钉死，钉死活不走它）。本仓库是技能包——给智能体执行，人也能照着做；只含脚本与模板，不含任何节点数据和现成订阅。
 
 ## 获取

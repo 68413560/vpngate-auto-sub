@@ -2,6 +2,8 @@
 
 [中文](README.md) | English · Version v0.5.0
 
+[![GitHub stars](https://img.shields.io/github/stars/erick-hj010/vpngate-auto-sub?cacheSeconds=60)](https://github.com/erick-hj010/vpngate-auto-sub/stargazers)
+
 Turn VPN Gate's public volunteer nodes into Japan/Korea residential-broadband exits you can actually keep using: JP+KR dual pools are screened automatically, liveness-tested, rotated when nodes die, and kept fresh on a schedule, with one pinned entry per country. Exit IPs are real household broadband lines in Japan/Korea, not datacenters. Coverage is Japan and Korea (Russia/Thailand thin spare pools optional), plus an optional URnetwork fallback exit: when every pool is down or you need another country, traffic degrades explicitly to URnetwork (free email sign-up, 30 GiB/day free tier; slow, exit IP not pinned, never used for pinned sign-up/login work). This repository is a skill pack — written for an AI agent to execute, usable by hand too. It contains only scripts and templates: no node data, no ready-made subscription.
 
 ## Install

@@ -23,7 +23,7 @@ allow-lan: false
 mode: rule
 log-level: info
 ipv6: false
-# DNS 跟流量一起从家宽出口走（#家宽出口），fake-ip 保证本机不抢先本地解析：
+# DNS 跟随节点选择，家宽全灭时也使用所选的回退出口。
 # 不写这段，域名会在本地或机场落点解析，出口再干净也会被 DNS 出卖。
 dns:
   enable: true
@@ -31,8 +31,8 @@ dns:
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   nameserver:
-    - https://8.8.8.8/dns-query#家宽出口
-    - https://1.1.1.1/dns-query#家宽出口
+    - https://8.8.8.8/dns-query#节点选择
+    - https://1.1.1.1/dns-query#节点选择
   default-nameserver:
     - 223.5.5.5
 

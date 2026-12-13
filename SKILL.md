@@ -19,7 +19,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
 - **这是什么**：说明 + Python 脚本 + 配置模板，把 VPN Gate 公开志愿者节点搭成使用者自己设备用的日韩家宽出口。仓库无节点数据、无现成订阅、无我们的服务器、无遥测回传；一切跑在使用者自己的机器 / Cloudflare 账号上。
 - **下载 Mihomo 二进制**：代理内核，技能包不能内嵌第三方二进制。只从 `github.com/MetaCubeX/mihomo` releases 取，解压前 `sha256sum` 核对 release 页的 SHA-256 digest。仓库里没有 `curl | sh`。
 - **systemd 服务 / cron**（网关形态）：志愿者节点说死就死，池子每约 30 分钟重收割、网关重启自恢复。只在本机跑使用者自己的 Mihomo 与配置。
-- **生成密码**：网关各入口（自动池＋每国钉死）防陌生人白用。首跑本地随机生成、存 `0600`、只打印一次，脚本不外发。
+- **生成密码**：网关各入口（自动池＋每国钉死）防陌生人白用。首跑本地随机生成、存 `0600`；密码与链接写入权限为 `0600` 的本地文件，不写入日志。
 - **部署 Cloudflare Worker**（形态四）：用使用者自己的 token 部署到使用者自己的账号当前置；Worker 只转发字节不记录流量（`templates/worker-front.js` 约百行可读）。
 - **流量经志愿者节点**：产品本身。节点运营者能看到目标 IP，与任何 VPN 服务商相同；正常流量已有 TLS。我们不运营不监控节点，只测活。
 - **不可信输入防护**：节点配置来自公开清单按敌意输入处理——测活前剔除 `script-security`/`up`/`plugin`/`management` 等危险 OpenVPN 指令，openvpn 强制 `--script-security 0`；清单只走 HTTPS；钉死入口经 `https://api.ipify.org` 校验真实出口；组全灭 `REJECT` 不漏直连；主机名白名单清洗防 YAML 注入。
@@ -126,7 +126,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
      --public-host <这台机器的公网 IP 或域名> \
      --country JP,KR --ss-port 443 --pin-port 2053
    ```
-   - 入口共三个：自动池（443）＋日本钉死（2053）＋韩国钉死（2054，`--pin-port` 起连续分配，可用 `--pin-ports 2053,2054` 显式指定）。密码首跑随机生成、打印一次，存 `sspass.txt` / `sspass-pinned.txt`（日本，沿用旧文件名）/ `sspass-pinned-kr.txt`（0600）。把打印出来的三条 `ss://` 链接交给使用者。只跑一国：`--country JP`，入口退回旧版两个、分组名不变
+   - 入口共三个：自动池（443）＋日本钉死（2053）＋韩国钉死（2054，`--pin-port` 起连续分配，可用 `--pin-ports 2053,2054` 显式指定）。密码首跑随机生成，存在 `sspass.txt` / `sspass-pinned.txt`（日本，沿用旧文件名）/ `sspass-pinned-kr.txt`（均为 `0600`）；配置与链接在同目录 `client.yaml` / `client-pinned-jp.yaml` / `client-pinned-kr.yaml`（均为 `0600`）。把客户端配置安全地交给使用者。只跑一国：`--country JP`，入口退回旧版两个、分组名不变
    - `--public-host` 不填，客户端文件里会留占位符，交付前必须补
 6. 放行端口：在云厂商安全组/防火墙放行自动池与两个钉死共三个 TCP 端口（443/2053/2054，入方向）。只放行机器内部防火墙不够，云安全组是另一道门
 
@@ -270,7 +270,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
    done
    ```
    - `--no-restart` 不能省：收割器默认调 systemctl 重启服务，容器里没有 systemd。加了它，收割只校验并换配置，重启 Mihomo 由入口脚本在收割成功后做；收割失败则旧 Mihomo 继续跑旧配置，不断线
-   - 首跑收割生成的各入口密码打印在容器日志里（`docker compose logs`），同时存进数据卷的 `sspass.txt` / `sspass-pinned.txt` / `sspass-pinned-kr.txt`；三条 `ss://` 链接也在日志与数据卷的 `client.yaml` / `client-pinned-jp.yaml` / `client-pinned-kr.yaml` 里
+   - 收割器把密码与客户端配置存进数据卷的 `sspass.txt` / `sspass-pinned.txt` / `sspass-pinned-kr.txt` 和 `client.yaml` / `client-pinned-jp.yaml` / `client-pinned-kr.yaml`（均为 `0600`）；容器日志只显示文件位置，不打印凭据
 3. 写 `docker-compose.yml`：
    ```yaml
    services:
@@ -305,7 +305,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
 4. 起容器并验证：
    ```bash
    docker compose up -d --build
-   docker compose logs -f   # 看首跑收割与三条 ss:// 链接
+   docker compose logs -f   # 看首跑收割状态；凭据在权限受限的数据卷文件中
    ```
    交付验证同形态二第 8 步：经自动池入口查出口为日本或韩国住宅运营商；经两个钉死入口各连查两次出口 IP 一致且分别等于数据卷 `harvest_state.json` 的 `pinned_by_country.JP.ip` / `pinned_by_country.KR.ip`。
 
@@ -436,7 +436,7 @@ python3 scripts/harvest.py --dir <工作目录> --mihomo <mihomo 二进制路径
 
 - 工作目录里维护：`config.yaml`（生产配置）、`harvest_state.json`（判活账本＋`pinned_by_country` 每国钉死记录）、`harvest.log`、`sspass.txt` / `sspass-pinned.txt` / `sspass-pinned-kr.txt`（密码，0600）、`client.yaml` / `client-pinned-jp.yaml` / `client-pinned-kr.yaml`（交付给使用者的客户端配置）
 - `--country` 默认 `JP,KR` 双池；`--pin-port` 是第一国钉死端口、其余国家连续顺延（JP 2053、KR 2054），`--pin-ports` 显式逐国指定；`--pin-password` 只管第一国，其余国家密码文件自动生成
-- 密码不给参数时：有文件读文件，没有就随机生成、打印一次并存文件
+- 密码不给参数时：有文件读文件，没有就随机生成并存为 `0600`；客户端配置文件同为 `0600`，脚本不把密码或链接写入日志
 - UR 兜底：默认读 `<dir>/ur-proxy.txt`（存在即启用，0600），`--ur-proxy-file` 指定、`--no-ur` 关闭；每轮验出口纯净度，`hosting=true` 本轮丢弃；UR 入口默认 2055（`--ur-port`），客户端 `client-ur.yaml`、密码 `sspass-ur.txt`
 - `--no-restart`：只校验＋换配置，不动服务（非 systemd 环境用，形态五容器内必加，重启 Mihomo 由入口脚本做）
 - 依赖：python3、openvpn 二进制、Mihomo ≥ 1.19.34、curl（生产路径实测用）

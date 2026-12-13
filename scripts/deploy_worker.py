@@ -62,16 +62,20 @@ def upload_script(token, account, name, code_text):
 
 def find_zone_id(token, domain):
     """在账号的 zone 列表里找 domain 的最长后缀匹配（兼容二级公共后缀的免费域名）。"""
-    z = call(token, "GET", "/zones?per_page=100")
-    if not z.get("success"):
-        return None, ("查 zone 列表失败：" + str(z.get("errors")) +
-                      "。多半是令牌缺 Zone → Zone → Read：编辑令牌补上这一项再重跑")
+    page = 1
     best = None
-    for zone in (z.get("result") or []):
-        zn = zone.get("name", "")
-        if domain == zn or domain.endswith("." + zn):
-            if best is None or len(zn) > len(best["name"]):
-                best = zone
+    while True:
+        response = call(token, "GET", f"/zones?per_page=100&page={page}")
+        if not response.get("success"):
+            return None, "查 zone 列表失败：" + str(response.get("errors"))
+        for zone in response.get("result") or []:
+            zone_name = zone.get("name", "").lower()
+            if domain == zone_name or domain.endswith("." + zone_name):
+                if best is None or len(zone_name) > len(best["name"]):
+                    best = zone
+        if page >= (response.get("result_info") or {}).get("total_pages", 1):
+            break
+        page += 1
     if best is None:
         return None, f"账号下没有 {domain} 所属的 zone（域名要先托管在本账号下）"
     return best["id"], ""
@@ -82,6 +86,8 @@ def bind_domain(token, account, name, domain):
     if zone_id is None:
         return err
     lst = call(token, "GET", f"/accounts/{account}/workers/domains")
+    if not lst.get("success"):
+        return "查询域名绑定失败：" + str(lst.get("errors"))
     payload = {"hostname": domain, "service": name,
                "environment": "production", "zone_id": zone_id}
     for d in (lst.get("result") or []):
@@ -101,6 +107,7 @@ def main():
     ap.add_argument("--uuid", default="", help="不给则自动生成一个新的")
     ap.add_argument("--code", default="", help="worker 代码路径，默认 templates/worker-front.js")
     args = ap.parse_args()
+    args.domain = args.domain.rstrip(".").lower()
 
     token = os.environ.get("CF_API_TOKEN", "")
     account = os.environ.get("CF_ACCOUNT_ID", "")
@@ -149,7 +156,10 @@ def main():
         print(f"域名 {args.domain} 绑定成功")
     else:
         sub = call(token, "GET", f"/accounts/{account}/workers/subdomain")
-        acct_sub = (sub.get("result") or {}).get("subdomain", "<你的子域>")
+        acct_sub = (sub.get("result") or {}).get("subdomain")
+        if not sub.get("success") or not acct_sub:
+            print("Worker 已部署，但无法取得 workers.dev 子域名", file=sys.stderr)
+            return 1
         en = call(token, "POST",
                   f"/accounts/{account}/workers/scripts/{args.name}/subdomain",
                   {"enabled": True})

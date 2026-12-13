@@ -40,10 +40,10 @@ reference-openvpn test yet fail under Mihomo's own OpenVPN stack, so pin
 candidates are verified through a throwaway Mihomo instance (the exit IP
 seen through the tunnel must be the node's own IP) before pinning.
 
-Passwords: the two listener passwords live in <dir>/sspass.txt and
-<dir>/sspass-pinned.txt (mode 0600). If a file is missing, a random
-password is generated, saved, and printed ONCE (stdout + log). Pass
---ss-password / --pin-password to set them explicitly instead.
+Passwords: listener passwords live in mode-0600 files under <dir>. If a
+file is missing, a random password is generated and saved there. Credential-
+bearing client configs and logs are also restricted to mode 0600; passwords
+and links are not printed. Pass --ss-password / --pin-password to set them.
 
 Requirements on the box: python3, the `openvpn` binary, and a Mihomo
 binary >= 1.19.34 (older kernels do not know the openvpn outbound type).
@@ -95,8 +95,17 @@ def log(msg):
     line = "[%s] %s" % (time.strftime("%F %T"), msg)
     print(line, flush=True)
     if LOG_PATH:
-        with open(LOG_PATH, "a") as f:
+        fd = os.open(LOG_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "a") as f:
             f.write(line + "\n")
+
+
+def write_private_file(path, text, encoding=None):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding=encoding) as f:
+        f.write(text)
 
 
 # ---------------- OpenVPN liveness test (reference client) ----------------
@@ -419,7 +428,7 @@ def load_state():
     try:
         with open(STATE_PATH) as f:
             return json.load(f)
-    except Exception:
+    except FileNotFoundError:
         return {"nodes": {}, "pinned": None}
 
 
@@ -438,6 +447,13 @@ def _write_password(path, pw):
     os.replace(tmp, path)
 
 
+def save_explicit_password(path, password):
+    import fcntl
+    with open(path + ".lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _write_password(path, password)
+
+
 def get_password(path, explicit, label):
     """Explicit CLI value wins; then the saved file; else generate a
     random one, save it 0600, and print it ONCE. The whole read-or-
@@ -448,19 +464,17 @@ def get_password(path, explicit, label):
     with open(path + ".lock", "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if explicit:
-            _write_password(path, explicit)
             return explicit
         try:
             with open(path) as f:
                 pw = f.read().strip()
             if pw:
                 return pw
-        except Exception:
+        except FileNotFoundError:
             pass
         pw = secrets.token_urlsafe(18)
         _write_password(path, pw)
-        log("NEW %s PASSWORD (printed once, also saved in %s): %s"
-            % (label, path, pw))
+        log("NEW %s PASSWORD saved in %s (mode 0600)" % (label, path))
         return pw
 
 
@@ -478,7 +492,7 @@ CL_DNS = 'dns:\n  enable: true\n  ipv6: false\n  enhanced-mode: fake-ip\n  fake-
 
 
 def write_client_files(ss_pw, pin_pws, ur_pw=None):
-    label = COUNTRIES[0] if len(COUNTRIES) == 1 else "日韩"
+    label = "日韩" if COUNTRIES == ["JP", "KR"] else "/".join(COUNTRIES)
     auto = """mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -491,7 +505,7 @@ ipv6: false
     port: %d
     cipher: chacha20-ietf-poly1305
     password: "%s"
-    udp: true
+    udp: false
 proxy-groups:
   - name: "节点选择"
     type: select
@@ -499,8 +513,7 @@ proxy-groups:
 rules:
   - MATCH,节点选择
 """ % (label, PUBLIC_HOST, SS_PORT, ss_pw, label)
-    with open(os.path.join(DIR, "client.yaml"), "w") as f:
-        f.write(auto)
+    write_private_file(os.path.join(DIR, "client.yaml"), auto)
     for country in COUNTRIES:
         if country not in pin_pws:
             continue
@@ -509,21 +522,19 @@ rules:
                                 "port: %d" % PIN_PORTS[country])
         pinned = pinned.replace('password: "%s"' % ss_pw,
                                 'password: "%s"' % pin_pws[country])
-        with open(os.path.join(DIR, "client-pinned-%s.yaml"
-                               % country.lower()), "w") as f:
-            f.write(pinned)
+        write_private_file(os.path.join(DIR, "client-pinned-%s.yaml"
+                                        % country.lower()), pinned)
         if country == COUNTRIES[0]:
             # legacy filename keeps pointing at the first country's pin
-            with open(os.path.join(DIR, "client-pinned.yaml"), "w") as f:
-                f.write(pinned)
+            write_private_file(os.path.join(DIR, "client-pinned.yaml"),
+                               pinned)
     if ur_pw:
         ur_client = auto.replace("%s家宽网关" % label, "UR兜底出口")
         ur_client = ur_client.replace("port: %d" % SS_PORT,
                                       "port: %d" % UR_PORT)
         ur_client = ur_client.replace('password: "%s"' % ss_pw,
                                       'password: "%s"' % ur_pw)
-        with open(os.path.join(DIR, "client-ur.yaml"), "w") as f:
-            f.write(ur_client)
+        write_private_file(os.path.join(DIR, "client-ur.yaml"), ur_client)
     if PUBLIC_HOST == "YOUR_SERVER_ADDRESS":
         log("WARN: --public-host not set; client files carry the "
             "YOUR_SERVER_ADDRESS placeholder -- set it before handing "
@@ -542,7 +553,7 @@ def _exit_ok(ip, country):
             d = json.loads(resp.read().decode("utf-8", errors="replace"))
         return (d.get("status") == "success"
                 and d.get("countryCode") == country
-                and not d.get("hosting"))
+                and d.get("hosting") is False)
     except Exception:
         return False
 
@@ -612,38 +623,53 @@ def _systemctl_restart():
     """Restart with a hard timeout: a wedged systemd must not hang the
     cron harvest forever (the next run would pile up behind it)."""
     try:
-        subprocess.run(["systemctl", "restart", SERVICE], timeout=30)
+        return subprocess.run(["systemctl", "restart", SERVICE], timeout=30).returncode == 0
     except Exception as e:
         log("WARN: systemctl restart failed/timed out: %s" % e)
+        return False
 
 def activate():
-    r = subprocess.run([MIHOMO, "-t", "-d", DIR, "-f", NEWCFG],
-                       capture_output=True, text=True)
+    try:
+        r = subprocess.run([MIHOMO, "-t", "-d", DIR, "-f", NEWCFG],
+                           capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        log("FAIL: config validation timed out")
+        return False
     if r.returncode != 0:
         log("FAIL: mihomo -t rejected new config; keeping old config. %s"
             % (r.stdout + r.stderr).strip()[:300])
         return False
-    if os.path.exists(CONFIG):
-        shutil.copy2(CONFIG, CONFIG + ".bak")
+    had_config = os.path.exists(CONFIG)
+    if had_config:
+        backup_tmp = CONFIG + ".bak.tmp.%d" % os.getpid()
+        try:
+            shutil.copy2(CONFIG, backup_tmp)
+            os.replace(backup_tmp, CONFIG + ".bak")
+        finally:
+            if os.path.exists(backup_tmp):
+                os.unlink(backup_tmp)
     os.replace(NEWCFG, CONFIG)
     if NO_RESTART:
         log("OK: config validated and swapped (restart skipped by "
             "--no-restart; restart your supervisor yourself)")
         return True
-    _systemctl_restart()
+    restarted = _systemctl_restart()
     time.sleep(3)
     try:
         active = subprocess.run(["systemctl", "is-active", "--quiet",
                                  SERVICE], timeout=30).returncode == 0
     except Exception:
         active = False
-    if active:
+    if restarted and active:
         log("OK: config refreshed, service active")
         return True
-    log("FAIL: service not active after restart; rolling back")
-    if os.path.exists(CONFIG + ".bak"):
-        shutil.copy2(CONFIG + ".bak", CONFIG)
-        _systemctl_restart()
+    log("FAIL: restart or active check failed; rolling back")
+    if had_config:
+        rollback_tmp = CONFIG + ".rollback.tmp.%d" % os.getpid()
+        shutil.copy2(CONFIG + ".bak", rollback_tmp)
+        os.replace(rollback_tmp, CONFIG)
+        if not _systemctl_restart():
+            log("FAIL: restored config but rollback restart failed")
     return False
 
 
@@ -731,6 +757,9 @@ def harvest_country(raw, country, state):
             switch_reason = "delisted"
         elif not results[pip][0]:
             switch_reason = results[pip][1]
+        elif not verdicts.get(pip) or verdicts[pip]["hosting"]:
+            log("WARN: existing pin no longer admitted, skipping %s" % country)
+            return None
     else:
         switch_reason = "initial"
 
@@ -742,13 +771,8 @@ def harvest_country(raw, country, state):
         if x[3]["IP"] not in seen_ips:
             pin_cands.append(x)
             seen_ips.add(x[3]["IP"])
-    for x in sorted((x for x in cand if results[x[3]["IP"]][0]),
-                    key=_admit_key):
-        if x[3]["IP"] not in seen_ips:
-            pin_cands.append(x)
-            seen_ips.add(x[3]["IP"])
     if not pin_cands:
-        log("ERROR: %s zero alive candidates" % country)
+        log("ERROR: %s zero admitted candidates" % country)
         return None
 
     chosen_pin = None
@@ -761,12 +785,12 @@ def harvest_country(raw, country, state):
             chosen_pin = item
             break
     if chosen_pin is None:
-        chosen_pin = pin_cands[0]
-        log("WARN: no candidate passed the gw-path test; using first "
-            "pin candidate unverified")
+        log("ERROR: no candidate passed the gw-path test")
+        return None
     if pinned and switch_reason is None \
             and chosen_pin[3]["IP"] == pinned["ip"]:
         pin_row = chosen_pin
+        pinned.update(hostname=pin_row[3]["HostName"], name=node_name(pin_row[3], country))
         log("pinned kept [%s]: %s (%s, alive_count=%d)"
             % (country, pinned["ip"], pinned["hostname"],
                int(nodes_state.get(pinned["ip"], {}).get("alive_count", 0))))
@@ -831,7 +855,6 @@ def run(args):
         all_stats[country] = stats
     if not pref_by_country:
         log("ERROR: no country produced a pool; keeping previous config")
-        save_state(state)
         return 1
     if len(pref_by_country) < len(COUNTRIES):
         log("WARN: partial harvest, pools for %s only"
@@ -849,11 +872,10 @@ def run(args):
     if r.returncode != 0:
         log("FAIL: build_clash.py failed; keeping old config. %s"
             % (r.stderr or "")[:300])
-        save_state(state)
         return 1
     std_text = open(STD_POOL, encoding="utf-8").read()
-    backup = [(n, b) for (n, b) in extract_blocks(std_text)
-              if "public-vpn" in n or "备胎" in n]
+    backup_ids = set(json.loads(r.stdout)["backup_names"])
+    backup = [(n, b) for (n, b) in extract_blocks(std_text) if n in backup_ids]
     backup_names = [n for (n, _) in backup]
     backup_blocks = [b for (_, b) in backup]
 
@@ -883,21 +905,9 @@ def run(args):
     text = build_gateway_config(pref_by_country, backup_blocks,
                                 backup_names, pins, ss_pw, pin_pws,
                                 ur_block, ur_pw)
-    with open(NEWCFG, "w", encoding="utf-8") as f:
-        f.write(text)
+    write_private_file(NEWCFG, text, encoding="utf-8")
     write_client_files(ss_pw, pin_pws, ur_pw)
-    label = COUNTRIES[0] if len(COUNTRIES) == 1 else "日韩"
-    log("client entry (auto pool): %s"
-        % ss_link("%s家宽网关" % label, ss_pw, SS_PORT))
-    for country in COUNTRIES:
-        if country in pins:
-            log("client entry (pinned %s): %s"
-                % (country, ss_link("%s家宽钉死" % country,
-                                    pin_pws[country], PIN_PORTS[country])))
-
-    if ur_pw:
-        log("client entry (UR fallback): %s"
-            % ss_link("UR兜底出口", ur_pw, UR_PORT))
+    log("client entries written to %s" % DIR)
     ok = activate()
     # keep legacy "pinned" pointing at first country's pin for old tooling
     first_pin = state.get("pinned_by_country", {}).get(COUNTRIES[0])
@@ -907,9 +917,9 @@ def run(args):
     for country, stats in all_stats.items():
         log("pool[%s]: %s" % (country,
                               ", ".join(pref_by_country[country][1])))
-        log("harvest done[%s]: candidates=%(candidates)d alive=%(alive)d "
+        log("harvest done[%(country)s]: candidates=%(candidates)d alive=%(alive)d "
             "ip_pass=%(ip_pass)d admitted=%(admitted)d pool=%(pool)d "
-            "pinned=%(pinned)s" % (country, stats))
+            "pinned=%(pinned)s" % dict(stats, country=country))
     log("harvest done: countries=%s activated=%s"
         % (",".join(all_stats), ok))
     return 0 if ok else 1
@@ -995,7 +1005,10 @@ def main():
     SS_PORT = args.ss_port
     PIN_PORT = args.pin_port
     if args.pin_ports:
-        ports = [int(x) for x in args.pin_ports.split(",") if x.strip()]
+        try:
+            ports = [int(value) for value in args.pin_ports.split(",")]
+        except ValueError:
+            ap.error("--pin-ports requires comma-separated integers")
         if len(ports) != len(COUNTRIES):
             log("ERROR: --pin-ports needs one port per country (%d)"
                 % len(COUNTRIES))
@@ -1014,6 +1027,8 @@ def main():
             return 1
         log("UR fallback configured (entry port %d)" % UR_PORT)
     all_ports = ports + [SS_PORT] + ([UR_PORT] if UR_URL else [])
+    if any(port < 1 or port > 65535 or port == 7890 for port in all_ports):
+        ap.error("listener ports must be in 1..65535 and distinct from mixed-port 7890")
     if len(set(all_ports)) != len(all_ports):
         log("ERROR: listener ports collide (ss=%d pins=%s ur=%s)"
             % (SS_PORT, ports, UR_PORT if UR_URL else "-"))

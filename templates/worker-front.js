@@ -21,24 +21,29 @@ export default {
     let writer = null;
     let remote = null;
     let chain = Promise.resolve();
+    let closed = false;
     const cleanup = () => {
+      if (closed) return;
+      closed = true;
       const w = writer;
       writer = null;
       // Close the writer too: dropping the reference alone leaves the
       // socket's writable side locked/open until GC, leaking sockets.
       if (w) { try { w.close().catch(() => {}); } catch (e) {} }
-      try { if (remote) remote.close(); } catch (e) {}
+      try { if (remote) Promise.resolve(remote.close()).catch(() => {}); } catch (e) {}
       try { server.close(); } catch (e) {}
     };
     // Backpressure: if the socket's write queue is full (desiredSize<=0),
     // wait for drain instead of queueing unboundedly in memory.
     const writeAll = async (w, buf) => {
+      if (closed) return;
       if (w.desiredSize !== null && w.desiredSize <= 0) await w.ready;
-      await w.write(buf);
+      if (!closed) await w.write(buf);
     };
     server.addEventListener('message', (event) => {
       // 注意：这里不要加 await。消息处理里一 await，长连接的流转发会被运行时掐掉，
       // 表现是握手能过、数据不走。转发链用 ctx.waitUntil 注册保活。
+      if (closed) return;
       const buf = new Uint8Array(event.data);
       if (writer) {
         const w = writer;
@@ -75,10 +80,10 @@ export default {
           async write(chunk) {
             // Downstream backpressure: don't outrun the WebSocket send
             // buffer; pipeTo awaits this, which pauses the socket read.
-            while (server.bufferedAmount > 1048576) {
+            while (!closed && server.bufferedAmount > 1048576) {
               await new Promise(r => setTimeout(r, 10));
             }
-            server.send(chunk);
+            if (!closed) server.send(chunk);
           },
           close() { cleanup(); },
           abort() { cleanup(); }

@@ -5,7 +5,7 @@
 #    把下面 FRONT 的 <FRONT_HOST> 和 <UUID> 换成脚本打印的值
 # 2. 生成家宽池（只要 TCP 节点，Worker 带不了 UDP）：
 #      python3 scripts/build_clash.py --country JP,KR --tcp-only --out vpngate-jp-kr.yaml
-# 3. 把 vpngate-jp.yaml 里 proxies: 段的节点整块粘到下面「家宽节点粘贴处」，
+# 3. 把 vpngate-jp-kr.yaml 里 proxies: 段的节点整块粘到下面「家宽节点粘贴处」，
 #    并给每个节点块末尾补一行：dialer-proxy: "FRONT"
 #    节点名同步补进「家宽出口」组的名单
 # 4. 保鲜：家宽名单过期后重跑第 2 步、重新粘贴合并（生成文件会覆盖，

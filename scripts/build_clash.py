@@ -109,7 +109,11 @@ def parse_rows(raw, country):
 def _load_cache():
     try:
         with open(CACHE_PATH) as f:
-            return json.load(f)
+            cache = json.load(f)
+            return {ip: entry for ip, entry in cache.items()
+                    if isinstance(entry, dict) and isinstance(entry.get("ts"), (int, float))
+                    and isinstance(entry.get("v"), dict)
+                    and all(isinstance(entry["v"].get(key), bool) for key in ("hosting", "proxy"))}
     except Exception:
         return {}
 
@@ -168,7 +172,10 @@ def ip_check(ips):
                 req = urllib.request.Request(
                     "http://ip-api.com/batch?fields=query,status,proxy,hosting",
                     data=body, headers={"Content-Type": "application/json"})
-                timeout = max(1.0, min(15.0, CHECK_BUDGET - (time.monotonic() - t0)))
+                remaining = CHECK_BUDGET - (time.monotonic() - t0)
+                if remaining <= 0:
+                    raise TimeoutError("IP check budget exhausted")
+                timeout = min(15.0, remaining)
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 if not isinstance(data, list):
@@ -178,7 +185,8 @@ def ip_check(ips):
                     if not isinstance(item, dict):
                         continue
                     ip = item.get("query")
-                    if ip in verdicts and item.get("status") == "success":
+                    if (ip in chunk and item.get("status") == "success"
+                            and all(isinstance(item.get(key), bool) for key in ("hosting", "proxy"))):
                         v = {"flagged": bool(item.get("hosting")),
                              "proxy": bool(item.get("proxy")),
                              "hosting": bool(item.get("hosting"))}
@@ -229,13 +237,13 @@ def parse_ur_proxy(url):
 def ur_proxy_block(url):
     """Mihomo proxy block for the UR fallback exit."""
     f = parse_ur_proxy(url)
-    lines = ['  - name: "%s"' % UR_PROXY_NAME,
+    lines = ['  - name: %s' % json.dumps(UR_PROXY_NAME),
              "    type: %s" % f["type"],
-             "    server: %s" % f["server"],
+             "    server: %s" % json.dumps(f["server"]),
              "    port: %d" % f["port"]]
     if f["username"]:
-        lines.append('    username: "%s"' % f["username"])
-        lines.append('    password: "%s"' % f["password"])
+        lines.append("    username: %s" % json.dumps(f["username"]))
+        lines.append("    password: %s" % json.dumps(f["password"]))
     if f["tls"]:
         lines.append("    tls: true")
         lines.append("    sni: %s" % f["server"])
@@ -356,6 +364,20 @@ def safe_token(s):
 def build_country_pool(raw, country, top_n, min_main, tcp_only):
     """One country's pool: (proxy_blocks, names, report, verdicts, degraded, elapsed)."""
     rows = parse_rows(raw, country)
+    eligible = []
+    for item in rows:
+        row = item[3]
+        if not row.get("HostName") or not row.get("IP"):
+            continue
+        try:
+            parsed = parse_ovpn(row["OpenVPN_ConfigData_Base64"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if tcp_only and not parsed["proto"].startswith("tcp"):
+            continue
+        if parsed["ca"] and all(safe_token(parsed[key]) for key in ("server", "cipher", "auth")):
+            eligible.append(item)
+    rows = eligible
     pub = [x for x in rows if x[3]["HostName"].startswith("public-vpn")]
     oth = [x for x in rows if not x[3]["HostName"].startswith("public-vpn")]
     # Wider candidate net than the final pool, keeping the public-vpn preference:
@@ -366,17 +388,6 @@ def build_country_pool(raw, country, top_n, min_main, tcp_only):
     picked_pub = pub[:min(6, cand_n)]
     rows = picked_pub + oth[:cand_n - len(picked_pub)]
     rows.sort(key=lambda x: -x[0])
-
-    if tcp_only:
-        kept = []
-        for item in rows:
-            try:
-                if parse_ovpn(item[3]["OpenVPN_ConfigData_Base64"])["proto"] == "udp":
-                    continue
-            except Exception:
-                pass
-            kept.append(item)
-        rows = kept
 
     verdicts, check_degraded, check_elapsed = ip_check([r["IP"] for (_, _, _, r) in rows])
 
@@ -606,6 +617,7 @@ def main():
 %s
 %s""" % (group_list(sel_members), group_list(all_names)))
 
+    dns_group = sel_members[0]
     yaml = """mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -617,8 +629,8 @@ dns:
   ipv6: false
   enhanced-mode: redir-host
   nameserver:
-    - https://8.8.8.8/dns-query#自动切换
-    - https://1.1.1.1/dns-query#自动切换
+    - https://8.8.8.8/dns-query#%s
+    - https://1.1.1.1/dns-query#%s
   proxy-server-nameserver:
     - 223.5.5.5
     - 8.8.8.8
@@ -633,7 +645,8 @@ proxy-groups:
 
 rules:
   - MATCH,节点选择
-""" % ("\n".join(all_proxies + ([ur_proxy_block(ur_url)] if ur_url else [])),
+""" % (dns_group, dns_group,
+       "\n".join(all_proxies + ([ur_proxy_block(ur_url)] if ur_url else [])),
        "\n".join(groups))
 
     tmp_out = "%s.tmp.%d" % (out_path, os.getpid())
@@ -658,6 +671,8 @@ rules:
         "country": countries[0] if single else ",".join(countries),
         "out": out_path,
         "ur_fallback": bool(ur_url),
+        "backup_names": [entry["name"] for entry in all_report
+                         if entry["host"].startswith("public-vpn") or entry["tier"] == "spare"],
         "ip_check": {
             "sources": ["ip-api.com/batch (proxy/hosting)"],
             "degraded": degraded_any,

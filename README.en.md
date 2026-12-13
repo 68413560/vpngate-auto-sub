@@ -75,7 +75,7 @@ Modes 2 and 5 give you three entries: an **auto-pool entry** for everyday use (n
 
 | Symptom | Check first |
 |---|---|
-| All nodes red / timing out after import | Client kernel version. Below Mihomo 1.19.25 there's no OpenVPN outbound; 1.19.34 is the verified version. Upgrade before blaming nodes |
+| All nodes red / timing out after import | Client kernel version. Below Mihomo 1.19.34 there's no OpenVPN outbound; 1.19.34 is the verified version. Upgrade before blaming nodes |
 | Direct subscription is all dead from mainland China | Expected: handshake interference. Use mode 1, 2, 4, or 5 |
 | Mode 1: front hop won't connect, residential nodes all red, subscription itself fine | Probably UDP: most subscription nodes don't forward UDP, and `proto: udp` pool nodes can't handshake through them. Regenerate with `--tcp-only` |
 | Mode 4: a wall of timeouts | Same UDP issue — Workers can't carry UDP. Regenerate with `--tcp-only` |

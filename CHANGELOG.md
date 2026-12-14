@@ -3,6 +3,12 @@
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 版本规则（2026-12-11 定）：按天归组——2026-12-09 首发 v0.1、12-10 一批 v0.2、12-11 一批 v0.3；以后大改动进一位，小修记日志不跳号。日志中旧「v2 / v2.1 / v3」是内部迭代名，对应关系：v2、v2.1 属 v0.1，v3 重构属 v0.2。
 
+## v0.5.1 · 2026-12-14 · 网页控制台小样（可选组件）
+
+- **改什么**：新增纯 Python 标准库单文件 `scripts/console.py`，内嵌中文页面；读取报告与订阅，按名称合并节点字段、保留原始 YAML 配置片段，提供信誉展示、按需出口 IP 探测和订阅导出。显式配置 Clash/Mihomo 本地 API 后探活，成功才显示代理组切换与每节点延迟测速，失败自动降级只读；每行可复制片段与带 token 的订阅链接。默认仅绑定 `127.0.0.1`，随机 token 保护所有页面和 API，非回环绑定警告；添加 CSP/no-store/nosniff，动态文本用 textContent 防 XSS，Clash secret 仅通过 Bearer 头发送并阻止上游重定向携带凭据。中文 README 补启动、三层机制与安全说明，三语 README 第 3 行版本更新为 v0.5.1；原有三个脚本不变。
+- **为什么**：给本地节点池提供可选的查看和操作入口；没有控制 API 或客户端暂不可达时仍能查看节点、导出订阅并复制配置，不影响现有命令行路径。
+- **怎么验**：`python3 -B -m unittest discover -s tests` 共 80 用例全绿（旧 52＋新增 `tests/test_console.py` 28 例），覆盖 token/安全响应头、报告合并与损坏回退、YAML 引号和分组隔离、订阅下载、只读降级、本地假 Clash 的探活/切换/延迟/Bearer 转发、上游错误与重定向拒绝、按需出口探测与失败回退、默认绑址和非回环警告；`python3 -m py_compile scripts/console.py` 通过。测试只连接 127.0.0.1 本地服务，临时文件限制在仓库内；未验真实 Mihomo、浏览器交互与剪贴板、真实公网出口 IP 探测。
+
 ## v0.5 · 2026-12-14 · 第三轮审查修复（小修，不跳号）
 
 - **改什么**：①临时文件符号链接劫持——harvest 密码/状态/配置拷贝与 build_clash 输出/缓存的原子写全部改 `tempfile.mkstemp` 随机同目录临时文件（O_EXCL、0600、fsync 后 replace），不再用可预测的 `tmp.<pid>`；②CLI 数值范围校验——harvest `--top-n>=1`、`--concurrency 1..64`、`--test-timeout 1..600`，build_clash `--top-n>=1`、`--min-main>=0`，非法值启动前参数错误退出；③deploy_worker `--name`/`--domain` 校验——名称只许 ASCII 字母数字下划线连字符，域名按 DNS 标签规则校验，防 API 路径与打印 YAML 注入；④信誉 IP 与内嵌 remote 一致性——remote 为 IP 字面量且与 CSV IP 不一致的节点默认排除（信誉判定针对的地址必须就是实际连接地址），域名 remote 记未核实（报告 `remote_ip_match: null`）不误杀；不一致占比异常高（可核对数>=4 且占比>50%）时判断数据源本身对不齐，降级为只标记不排除，占比与动作写 stderr 日志、节点报告与 summary `remote_check`。

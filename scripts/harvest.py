@@ -450,21 +450,38 @@ def load_state():
         return {"nodes": {}, "pinned": None}
 
 
+def _atomic_private_write(path, data):
+    """Atomically write bytes/text to path at mode 0600 via an
+    unpredictable same-directory temp file (mkstemp: O_EXCL, random
+    suffix). A predictable tmp.<pid> name could be pre-planted as a
+    symlink in a writable --dir and followed/truncated by a root run."""
+    if isinstance(data, str):
+        data = data.encode()
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=directory)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 def save_state(state):
-    tmp = "%s.tmp.%d" % (STATE_PATH, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(state, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, STATE_PATH)
+    _atomic_private_write(
+        STATE_PATH, json.dumps(state, ensure_ascii=False, indent=1))
 
 
 def _write_password(path, pw):
-    tmp = "%s.tmp.%d" % (path, os.getpid())
-    with open(tmp, "w") as f:
-        f.write(pw + "\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    _atomic_private_write(path, pw + "\n")
 
 
 def save_explicit_password(path, password):
@@ -652,20 +669,9 @@ def _atomic_copy_private(src, dst):
     """Copy src onto dst atomically (same-dir temp + os.replace) at
     mode 0600 -- configs carry listener passwords, and a copy killed
     mid-way must never leave a truncated active config."""
-    tmp = "%s.tmp.%d" % (dst, os.getpid())
-    try:
-        with open(src, "rb") as fsrc:
-            data = fsrc.read()
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as fdst:
-            fdst.write(data)
-            fdst.flush()
-            os.fsync(fdst.fileno())
-        os.replace(tmp, dst)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    with open(src, "rb") as fsrc:
+        data = fsrc.read()
+    _atomic_private_write(dst, data)
 
 
 def activate():
@@ -1102,6 +1108,12 @@ def main():
     ap.add_argument("--test-timeout", type=int, default=25,
                     help="per-node OpenVPN test timeout, seconds (default: 25)")
     args = ap.parse_args()
+    if args.top_n < 1:
+        ap.error("--top-n must be >= 1")
+    if not 1 <= args.concurrency <= 64:
+        ap.error("--concurrency must be in 1..64")
+    if not 1 <= args.test_timeout <= 600:
+        ap.error("--test-timeout must be in 1..600")
 
     DIR = os.path.abspath(args.dir)
     os.makedirs(DIR, exist_ok=True)

@@ -32,7 +32,7 @@ overwrite the previous output file. Output YAML and the cache JSON are written
 atomically (.tmp + os.replace). stdout carries only the JSON summary; all
 diagnostics go to stderr.
 """
-import argparse, base64, csv, hashlib, io, re, sys, json, os, time
+import argparse, base64, csv, hashlib, io, ipaddress, re, sys, json, os, tempfile, time
 import urllib.request, urllib.error, urllib.parse
 
 # HTTPS only, deliberately no plain-HTTP fallback: list contents are not
@@ -167,24 +167,48 @@ def _load_cache():
     except Exception:
         return {}
 
+# Remote-vs-CSV-IP consistency (round-4 review): reputation verdicts are
+# for the CSV IP, but Mihomo connects to the embedded config's remote.
+# IP-literal remotes that differ from the CSV IP are excluded -- unless
+# mismatches are so common the data source itself must be misaligned
+# (checked >= 4 and mismatch ratio > 50%), in which case excluding
+# would gut the pool: degrade to marking nodes in the report instead.
+REMOTE_MISMATCH_DEGRADE_MIN_CHECKED = 4
+REMOTE_MISMATCH_DEGRADE_RATIO = 0.5
+LAST_REMOTE_STATS = {}
+
+
+def _atomic_write_text(path, text):
+    """Atomic 0600 write via unpredictable same-dir temp (mkstemp).
+    A predictable tmp.<pid> name could be pre-planted as a symlink."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=directory)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 def _save_cache(cache):
     # Prune expired entries on save so the file cannot grow without bound,
     # and write atomically so overlapping cron runs cannot corrupt it.
     now = time.time()
     cache = {ip: ent for ip, ent in cache.items()
              if now - ent.get("ts", 0) < CACHE_TTL}
-    # Temp name carries the pid: two country runs in the same cron minute would
-    # otherwise share one .tmp and stomp each other. Clean up on failure.
-    tmp = "%s.tmp.%d" % (CACHE_PATH, os.getpid())
     try:
-        with open(tmp, "w") as f:
-            json.dump(cache, f)
-        os.replace(tmp, CACHE_PATH)
+        _atomic_write_text(CACHE_PATH, json.dumps(cache))
     except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        pass
 
 def ip_api_url(path):
     """ip-api endpoint URL. The free tier is plain HTTP only (HTTPS is a
@@ -441,10 +465,20 @@ def safe_token(s):
     return bool(s) and bool(_TOKEN_RE.match(str(s)))
 
 
+def _remote_unverified(server):
+    try:
+        ipaddress.ip_address(server)
+        return False
+    except ValueError:
+        return True
+
+
 def build_country_pool(raw, country, top_n, min_main, tcp_only):
     """One country's pool: (proxy_blocks, names, report, verdicts, degraded, elapsed)."""
     rows = parse_rows(raw, country)
     eligible = []
+    remote_checked = remote_mismatch = 0
+    mismatch_hosts = set()
     for item in rows:
         row = item[3]
         if not row.get("HostName") or not row.get("IP"):
@@ -461,7 +495,34 @@ def build_country_pool(raw, country, top_n, min_main, tcp_only):
         if not (parsed["port"] and 1 <= parsed["port"] <= 65535):
             continue
         if parsed["ca"] and all(safe_token(parsed[key]) for key in ("server", "cipher", "auth")):
+            # Reputation is checked on the CSV IP; the connection goes to
+            # the embedded remote. Only IP-literal remotes can be compared
+            # without DNS -- hostname remotes stay unverified (match=None
+            # in the report), never silently treated as verified.
+            try:
+                remote_ip = str(ipaddress.ip_address(parsed["server"]))
+            except ValueError:
+                remote_ip = None
+            if remote_ip is not None:
+                remote_checked += 1
+                if remote_ip != row["IP"]:
+                    remote_mismatch += 1
+                    mismatch_hosts.add(row["HostName"])
             eligible.append(item)
+    ratio = (remote_mismatch / remote_checked) if remote_checked else 0.0
+    degrade = (remote_checked >= REMOTE_MISMATCH_DEGRADE_MIN_CHECKED
+               and ratio > REMOTE_MISMATCH_DEGRADE_RATIO)
+    LAST_REMOTE_STATS[country] = {
+        "checked": remote_checked, "mismatch": remote_mismatch,
+        "ratio": round(ratio, 3),
+        "action": "degrade-mark" if degrade else "exclude"}
+    if remote_checked:
+        print("remote-check %s: checked=%d mismatch=%d ratio=%.1f%% action=%s"
+              % (country, remote_checked, remote_mismatch, ratio * 100,
+                 LAST_REMOTE_STATS[country]["action"]), file=sys.stderr)
+    if mismatch_hosts and not degrade:
+        eligible = [x for x in eligible
+                    if x[3]["HostName"] not in mismatch_hosts]
     rows = eligible
     pub = [x for x in rows if x[3]["HostName"].startswith("public-vpn")]
     oth = [x for x in rows if not x[3]["HostName"].startswith("public-vpn")]
@@ -521,7 +582,10 @@ def build_country_pool(raw, country, top_n, min_main, tcp_only):
                        "tier": "spare" if is_spare else "main",
                        "ip_flagged": (v["flagged"] if v else None),
                        "ip_check": ({"proxy": v["proxy"], "hosting": v["hosting"]} if v else None),
-                       "server": o["server"], "port": o["port"], "proto": o["proto"]})
+                       "server": o["server"], "port": o["port"], "proto": o["proto"],
+                       "remote_ip_match": (False if r["HostName"] in mismatch_hosts
+                                           else None if _remote_unverified(o["server"])
+                                           else True)})
         p = []
         p.append('  - name: "%s"' % name)
         p.append("    type: openvpn")
@@ -593,6 +657,10 @@ def main():
     ap.add_argument("--tcp-only", action="store_true",
                     help="drop proto: udp nodes (needed when the dialer front cannot carry UDP, e.g. form 4 Worker front)")
     args = ap.parse_args()
+    if args.top_n < 1:
+        ap.error("--top-n must be >= 1")
+    if args.min_main < 0:
+        ap.error("--min-main must be >= 0")
 
     ur_url = None if args.no_ur else load_ur_proxy(args.ur_proxy, args.ur_proxy_file)
     if ur_url:
@@ -734,20 +802,8 @@ rules:
        "\n".join(all_proxies + ([ur_proxy_block(ur_url)] if ur_url else [])),
        "\n".join(groups))
 
-    tmp_out = "%s.tmp.%d" % (out_path, os.getpid())
-    try:
-        # 0600: the YAML can carry the UR credential and node keys.
-        fd = os.open(tmp_out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(yaml)
-        os.replace(tmp_out, out_path)
-    except Exception:
-        try:
-            os.unlink(tmp_out)
-        except OSError:
-            pass
-        raise
+    # 0600: the YAML can carry the UR credential and node keys.
+    _atomic_write_text(out_path, yaml)
 
     main_ok = sum(1 for x in all_report if x["tier"] == "main")
     spare_ok = sum(1 for x in all_report if x["tier"] == "spare")
@@ -770,6 +826,7 @@ rules:
             "unknown_candidates": sum(1 for v in verdicts_all.values() if v is None),
             "elapsed_sec": round(elapsed_total, 2),
         },
+        "remote_check": dict(LAST_REMOTE_STATS),
         "pool": {"main": main_ok, "spare_topped_up": spare_ok,
                  "total": len(all_names), "min_main": args.min_main,
                  "top_n": args.top_n,

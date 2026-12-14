@@ -18,6 +18,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.request
 import uuid as uuidlib
@@ -100,6 +101,18 @@ def bind_domain(token, account, name, domain):
     return "" if r.get("success") else "绑定失败：" + str(r.get("errors"))
 
 
+def valid_worker_name(name):
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name or ""))
+
+
+def valid_domain(domain):
+    if not domain or len(domain) > 253:
+        return False
+    return all(label and len(label) <= 63 and re.fullmatch(
+        r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+        for label in domain.split("."))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", default="vpngate-front")
@@ -108,6 +121,13 @@ def main():
     ap.add_argument("--code", default="", help="worker 代码路径，默认 templates/worker-front.js")
     args = ap.parse_args()
     args.domain = args.domain.rstrip(".").lower()
+    if not valid_worker_name(args.name):
+        print("--name 只能包含 ASCII 字母、数字、下划线和连字符（1-64）",
+              file=sys.stderr)
+        return 1
+    if args.domain and not valid_domain(args.domain):
+        print("--domain 不是合法的 DNS 主机名", file=sys.stderr)
+        return 1
 
     token = os.environ.get("CF_API_TOKEN", "")
     account = os.environ.get("CF_ACCOUNT_ID", "")

@@ -954,11 +954,23 @@ def run(args):
             % ",".join(pref_by_country))
 
     # --- backup tier: standard product's public-vpn nodes + spares ---
+    # Reuse the list snapshot this run already fetched: build_clash would
+    # otherwise fetch it a second time, and a transient failure on that
+    # second fetch would abort the whole harvest even though the first
+    # fetch and every node test succeeded. The shared snapshot also keeps
+    # the backup tier consistent with the harvested tier.
     # backup tier must stay pure VPN Gate: strip UR env so the standard
     # product never carries the fallback exit into the spare pool
+    source_path = os.path.join(DIR, "pool.source.csv")
+    try:
+        write_private_file(source_path, raw)
+    except OSError as e:
+        log("FAIL: cannot write list snapshot (%s); keeping old config" % e)
+        return 1
     env = {k: v for k, v in os.environ.items() if k != "VPNGATE_UR_PROXY"}
     r = subprocess.run([sys.executable,
                         os.path.join(SCRIPT_DIR, "build_clash.py"),
+                        "--csv", source_path,
                         "--country", ",".join(COUNTRIES),
                         "--out", STD_POOL, "--no-ur"],
                        capture_output=True, text=True, env=env)

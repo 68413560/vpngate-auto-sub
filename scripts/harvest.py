@@ -491,6 +491,29 @@ def save_explicit_password(path, password):
         _write_password(path, password)
 
 
+# Passwords are emitted verbatim into YAML double-quoted scalars in the
+# gateway config and the client files. A literal double quote ends the
+# scalar early and a literal backslash starts a YAML escape, so the value
+# Mihomo parses would not be the one that was typed -- `mihomo -t` then
+# rejects the config and the whole harvest rolls back. Reject those up
+# front instead of writing a credential that silently differs.
+_PASSWORD_UNSAFE = '"\\'
+
+
+def check_password(value, label):
+    """Raise ValueError if a password cannot be emitted unchanged as a
+    YAML double-quoted scalar. Control characters are rejected too: YAML
+    cannot represent most of them in that style."""
+    bad = sorted({ch for ch in str(value)
+                  if ch in _PASSWORD_UNSAFE or ord(ch) < 0x20
+                  or ord(ch) == 0x7f})
+    if bad:
+        shown = ", ".join(repr(ch) if ch.isprintable() else "U+%04X" % ord(ch)
+                          for ch in bad)
+        raise ValueError("%s 含不能原样写入 YAML 的字符 %s；请换用不含双引号和反斜杠的密码"
+                         % (label, shown))
+
+
 def get_password(path, explicit, label):
     """Explicit CLI value wins; then the saved file; else generate a
     random one, save it 0600, and print it ONCE. The whole read-or-
@@ -501,11 +524,13 @@ def get_password(path, explicit, label):
     with open(path + ".lock", "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if explicit:
+            check_password(explicit, label)
             return explicit
         try:
             with open(path) as f:
                 pw = f.read().strip()
             if pw:
+                check_password(pw, "%s (%s)" % (label, path))
                 return pw
         except FileNotFoundError:
             pass
@@ -990,17 +1015,21 @@ def run(args):
     backup_blocks = [b for (_, b) in backup]
 
     # --- passwords, config, client files ---
-    ss_pw = get_password(os.path.join(DIR, "sspass.txt"),
-                         args.ss_password, "gateway")
-    pin_pws = {}
-    for country in pins:
-        # first country keeps the legacy password file so existing
-        # clients keep working across the v0.4 upgrade
-        fname = ("sspass-pinned.txt" if country == COUNTRIES[0]
-                 else "sspass-pinned-%s.txt" % country.lower())
-        explicit = args.pin_password if country == COUNTRIES[0] else None
-        pin_pws[country] = get_password(os.path.join(DIR, fname),
-                                        explicit, "pinned-%s" % country)
+    try:
+        ss_pw = get_password(os.path.join(DIR, "sspass.txt"),
+                             args.ss_password, "gateway")
+        pin_pws = {}
+        for country in pins:
+            # first country keeps the legacy password file so existing
+            # clients keep working across the v0.4 upgrade
+            fname = ("sspass-pinned.txt" if country == COUNTRIES[0]
+                     else "sspass-pinned-%s.txt" % country.lower())
+            explicit = args.pin_password if country == COUNTRIES[0] else None
+            pin_pws[country] = get_password(os.path.join(DIR, fname),
+                                            explicit, "pinned-%s" % country)
+    except ValueError as e:
+        log("ERROR: %s" % e)
+        return 1
     ur_block = ur_pw = None
     if UR_URL:
         status, detail = bc.check_ur_exit(UR_URL)
@@ -1010,8 +1039,12 @@ def run(args):
                 "dropping UR fallback, pools + REJECT only")
         else:
             ur_block = bc.ur_proxy_block(UR_URL)
-            ur_pw = get_password(os.path.join(DIR, "sspass-ur.txt"),
-                                 None, "ur")
+            try:
+                ur_pw = get_password(os.path.join(DIR, "sspass-ur.txt"),
+                                     None, "ur")
+            except ValueError as e:
+                log("ERROR: %s" % e)
+                return 1
     text = build_gateway_config(pref_by_country, backup_blocks,
                                 backup_names, pins, ss_pw, pin_pws,
                                 ur_block, ur_pw)
@@ -1126,6 +1159,14 @@ def main():
         ap.error("--concurrency must be in 1..64")
     if not 1 <= args.test_timeout <= 600:
         ap.error("--test-timeout must be in 1..600")
+    for value, name in ((args.ss_password, "--ss-password"),
+                        (args.pin_password, "--pin-password")):
+        if value:
+            try:
+                check_password(value, name)
+            except ValueError as e:
+                log("ERROR: %s" % e)
+                return 1
 
     DIR = os.path.abspath(args.dir)
     os.makedirs(DIR, exist_ok=True)

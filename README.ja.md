@@ -1,6 +1,6 @@
 # vpngate-home：日本・韓国の家庭用回線を使うスキルパック
 
-[中文](README.md) | [English](README.en.md) | 日本語 · バージョン v0.5.2
+[中文](README.md) | [English](README.en.md) | 日本語 · バージョン v0.6.0
 
 [![GitHub stars](https://img.shields.io/github/stars/erick-hj010/vpngate-auto-sub?cacheSeconds=60)](https://github.com/erick-hj010/vpngate-auto-sub/stargazers)
 

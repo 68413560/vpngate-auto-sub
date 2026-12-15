@@ -1,6 +1,6 @@
 # vpngate-home：日韩家宽技能包
 
-中文 | [English](README.en.md) · 版本 v0.5.2
+中文 | [English](README.en.md) · 版本 v0.6.0
 
 [![GitHub stars](https://img.shields.io/github/stars/erick-hj010/vpngate-auto-sub?cacheSeconds=60)](https://github.com/erick-hj010/vpngate-auto-sub/stargazers)
 
@@ -59,11 +59,9 @@ python3 scripts/console.py --report report.json --config sub.yaml
 
 打开终端打印的带 `token` 访问链接（默认端口 8787）。`--report` 接受节点报告数组或 `{nodes: [...]}` / `{report: [...]}` JSON，`--config` 指向生成的 Mihomo 订阅。省略路径时，依次在当前目录、脚本目录、脚本上级目录寻找常见文件名：报告为 `report.json` / `nodes.json` / `build_clash-report.json`，订阅为 `sub.yaml` / `subscription.yaml` / `vpngate.yaml` / `clash.yaml` / `mihomo.yaml` / `config.yaml`；没找到也能启动，页面提示传参。
 
-控制台分三层：
+控制台是中文节点工作台：状态卡片汇总节点池、main/spare、四档纯净度、平均评分与速度、Clash 状态/版本、当前代理组和节点、报告/订阅来源及刷新时间；出口 IP 仍由用户按需探测。节点表支持关键词、tier、纯净度、协议、最低评分/速度、当前组内筛选和多字段排序；显示当前节点、IP 一致性与延迟。单节点或批量测速仅调用已配置的 Clash API，批量并发最多 4 个并显示进度，组外节点跳过；无 Clash 时工作台保持只读。页面每 15 秒刷新数据，筛选控件与已测延迟保留。
 
-1. **只读层**：查看节点池、评分、速度、会话、tier、IP 信誉与 remote 一致性，下载或复制订阅 YAML。出口 IP 只有点击按钮才探测，默认请求 ipify，失败显示「未知」；它代表控制台进程的当前网络出口。
-2. **可选 Clash/Mihomo API 层**：显式加 `--clash-api` 才启用；`/version` 与 `/proxies` 都探活成功后显示代理组选择、切节点和每节点延迟测速，连接失败自动降级为只读并明示。页面每 15 秒刷新状态；控制台不会自行启动 Mihomo。
-3. **复制后导入**：无法切节点时，每行仍可复制原始配置片段与订阅链接，交给客户端导入。只有报告时生成的片段仅含 `name/server/port/proto`，完整 OpenVPN 配置仍需提供 `--config`；没有订阅文件时导出和复制订阅链接不可用。
+订阅区可下载或复制原始 YAML、复制带 token 的订阅链接，也可复制筛选后的节点配置片段。没有订阅文件时 YAML 与链接操作禁用；剪贴板不可用会提示手动复制。
 
 例如，连接已经启用本地控制 API 的 Mihomo（按实际配置填写 secret）：
 

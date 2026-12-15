@@ -470,6 +470,36 @@ proxy-groups:
             self.assertEqual("警告" in err.getvalue(), warning)
             fake.server_close.assert_called_once()
 
+    def test_status_summary_purity_distribution_and_averages(self):
+        self.report.write_text(json.dumps([
+            {"name": "clean", "tier": "main", "score": 80, "speed_mbps": 10,
+             "ip_check": {"hosting": False, "proxy": False}},
+            {"name": "flagged", "tier": "spare", "score": 60, "speed_mbps": 30,
+             "ip_check": {"hosting": False, "proxy": True}},
+            {"name": "hosting", "tier": "main", "score": 100, "speed_mbps": 20,
+             "ip_check": {"hosting": True, "proxy": False}},
+            {"name": "unknown", "tier": "other", "score": 40, "speed_mbps": 40,
+             "ip_check": {"hosting": 0, "proxy": False}},
+        ]), encoding="utf-8")
+        with self.server(report=self.report) as (url, _):
+            status = self.request(url, "/api/status")[2]
+            self.assertEqual(status["summary"], {"total": 4, "main": 2, "spare": 1,
+                "purity": {"干净": 1, "proxy标记": 1, "机房": 1, "未知": 1},
+                "average_score": 70.0, "average_speed_mbps": 25.0})
+            self.assertEqual({n["name"]: n["purity"] for n in status["nodes"]},
+                {"clean": "干净", "flagged": "proxy标记", "hosting": "机房", "unknown": "未知"})
+            nodes = self.request(url, "/api/nodes")[2]["nodes"]
+            self.assertEqual(nodes[1]["purity"], "proxy标记")
+
+    def test_workbench_controls_are_present_and_safe(self):
+        with self.server() as (url, _):
+            html = self.request(url, "/")[2].decode()
+            for control in ("id=\"purity\"", "id=\"sort\"", "id=\"batch\"",
+                            "id=\"total\"", "id=\"groupOnly\"", "测速可见节点",
+                            "最近刷新", "纯净度分布", "显示 "):
+                self.assertIn(control, html)
+            self.assertNotIn("innerHTML", html)
+
     def test_dynamic_node_text_is_not_embedded_in_html(self):
         hostile = '<img src=x onerror="alert(1)">'
         self.report.write_text(json.dumps([{"name": hostile}]))

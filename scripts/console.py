@@ -137,6 +137,31 @@ def _minimal_snippet(node):
                      for i, key in enumerate(("name", "server", "port", "proto"))) + "\n"
 
 
+def node_purity(node):
+    check = node.get("ip_check")
+    if not isinstance(check, dict):
+        return "未知"
+    hosting, proxy = check.get("hosting"), check.get("proxy")
+    if not isinstance(hosting, bool) or not isinstance(proxy, bool):
+        return "未知"
+    if hosting:
+        return "机房"
+    return "proxy标记" if proxy else "干净"
+
+
+def node_summary(nodes):
+    distribution = {key: 0 for key in ("干净", "proxy标记", "机房", "未知")}
+    for node in nodes:
+        node["purity"] = node_purity(node)
+        distribution[node["purity"]] += 1
+    def average(field):
+        values = [node.get(field) for node in nodes if isinstance(node.get(field), (int, float)) and not isinstance(node.get(field), bool)]
+        return round(sum(values) / len(values), 2) if values else None
+    return {"total": len(nodes), "main": sum(node.get("tier") == "main" for node in nodes),
+            "spare": sum(node.get("tier") == "spare" for node in nodes), "purity": distribution,
+            "average_score": average("score"), "average_speed_mbps": average("speed_mbps")}
+
+
 def load_nodes(report_path, config_path):
     try:
         report = json.loads(_read(report_path))
@@ -228,78 +253,24 @@ def _clash_status(api, secret):
 
 
 PAGE = r'''<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VPN Gate 本地控制台</title><style>
-:root{color-scheme:light dark;font-family:system-ui,sans-serif}body{max-width:1440px;margin:2rem auto;padding:0 1rem}
-button,select{padding:.5rem;margin:.2rem;cursor:pointer}section{margin:1rem 0;padding:1rem;border:1px solid #888;border-radius:8px}
-#banner{font-weight:bold}table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{border:1px solid #888;padding:.5rem;text-align:left;overflow-wrap:anywhere}
-.scroll{overflow-x:auto}#notice{min-height:1.5em}small{display:block}button:disabled{cursor:default;opacity:.5}[hidden]{display:none!important}
-</style></head><body><h1>VPN Gate 本地控制台</h1>
-<section><div id="banner">正在读取状态…</div><button id="refresh">刷新状态</button>
-<p>出口 IP：<strong id="egress">未知</strong> <button id="detect">探测出口 IP</button></p>
-<small>探测的是控制台进程当前网络出口；只有它的流量经过代理时才代表代理出口。</small>
-<div id="clashControls" hidden><label>代理组 <select id="groups"></select></label><span id="current"></span></div></section>
-<section><h2>订阅导出</h2><button id="download">下载 YAML</button><button id="copyYaml">复制 YAML 内容</button>
-<small>切不了节点时，可复制每行配置片段到客户端，或复制订阅链接导入；链接包含访问 token，请妥善保管。</small></section>
-<p id="notice" role="status"></p><div id="empty" hidden>暂无节点，请通过 --report report.json / --config sub.yaml 指定文件。</div>
-<div class="scroll"><table><thead><tr><th>名称</th><th>服务器</th><th>端口</th><th>协议</th><th>评分</th><th>速度 Mbps</th><th>会话</th><th>tier</th><th>信誉 / IP 一致性</th><th>操作</th></tr></thead><tbody id="nodes"></tbody></table></div>
-<script>
-'use strict';
-const token=new URLSearchParams(location.search).get('token')||'';
-const byId=id=>document.getElementById(id);
-let state={nodes:[],source:{},clash:{alive:false,groups:[]}};
-const shown=value=>value===null||value===undefined?'未知':String(value);
-// All dynamic text uses textContent (never HTML interpolation), including names and errors.
-const text=(tag,value)=>{const el=document.createElement(tag);el.textContent=shown(value);return el;};
-const notice=value=>{byId('notice').textContent=value;};
-const endpoint=path=>{const url=new URL(path,location.href);url.searchParams.set('token',token);return url.href;};
-async function api(path,options={}) {
-  const response=await fetch(endpoint(path),{...options,headers:{'X-Console-Token':token,...options.headers}});
-  if(!response.ok){let message='请求失败（'+response.status+'）';try{message=(await response.json()).error||message;}catch(_){}throw new Error(message);}
-  return response;
-}
-async function copy(value){await navigator.clipboard.writeText(value);notice('已复制');}
-function action(label,fn){const el=text('button',label);el.onclick=()=>Promise.resolve().then(fn).catch(err=>notice(err.message));return el;}
-function currentGroup(){
-  const group=state.clash.groups.find(g=>g.name===byId('groups').value);
-  byId('current').textContent='当前节点：'+shown(group&&group.now);
-  for(const button of document.querySelectorAll('button[data-node]'))button.disabled=!group||!group.all.includes(button.dataset.node);
-}
-function render(){
-  const live=state.clash.alive;
-  byId('banner').textContent=live?'Clash 已连接 · 版本 '+shown(state.clash.version):'只读降级 · '+(state.clash.configured?('Clash 不可用：'+shown(state.clash.error)):'未配置 Clash API');
-  byId('clashControls').hidden=!live;
-  const select=byId('groups'),old=select.value;select.replaceChildren();
-  for(const group of state.clash.groups){const option=text('option',group.name);option.value=group.name;select.append(option);}
-  if(state.clash.groups.some(g=>g.name===old))select.value=old;
-  currentGroup();
-  byId('download').disabled=!state.source.config;byId('copyYaml').disabled=!state.source.config;
-  byId('empty').hidden=state.nodes.length!==0;
-  const body=byId('nodes');body.replaceChildren();
-  for(const node of state.nodes){
-    const row=document.createElement('tr');
-    for(const value of [node.name,node.server??node.host??node.ip,node.port,node.proto??node.type,node.score,node.speed_mbps,node.sessions,node.tier])row.append(text('td',value));
-    const check=node.ip_check||{};
-    row.append(text('td','ip_flagged: '+shown(node.ip_flagged)+' / proxy: '+shown(check.proxy)+' / hosting: '+shown(check.hosting)+' / remote_ip_match: '+shown(node.remote_ip_match)));
-    const buttons=document.createElement('td');
-    buttons.append(action('复制配置片段',()=>copy(node.snippet)));
-    const link=action('复制订阅链接',()=>copy(endpoint('/api/subscription')));link.disabled=!state.source.config;buttons.append(link);
-    if(live){
-      const change=action('切到此节点',async()=>{try{await api('/api/clash/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group:select.value,name:node.name})});await refresh();notice('已切换节点');}catch(err){await refresh();throw err;}});
-      const group=state.clash.groups.find(g=>g.name===select.value);change.dataset.node=node.name;change.disabled=!group||!group.all.includes(node.name);buttons.append(change);
-      buttons.append(action('测速',async()=>{try{const result=await(await api('/api/clash/delay?'+new URLSearchParams({name:node.name,timeout:'5000'}))).json();notice(shown(node.name)+' 延迟：'+shown(result.delay)+' ms');}catch(err){await refresh();throw err;}}));
-    }
-    row.append(buttons);body.append(row);
-  }
-}
-async function refresh(){try{state=await(await api('/api/status')).json();render();}catch(err){state.clash={configured:state.clash.configured,alive:false,groups:[],error:err.message};render();notice(err.message);}}
-byId('groups').onchange=currentGroup;
-byId('refresh').onclick=refresh;
-byId('detect').onclick=async()=>{try{const result=await(await api('/api/egress')).json();byId('egress').textContent=shown(result.ip);}catch(err){byId('egress').textContent='未知';notice(err.message);}};
-byId('download').onclick=()=>{const link=document.createElement('a');link.href=endpoint('/api/subscription');link.download='subscription.yaml';link.click();};
-byId('copyYaml').onclick=async()=>{try{await copy(await(await api('/api/subscription')).text());}catch(err){notice(err.message);}};
-refresh();
-setInterval(refresh,15000);
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VPN Gate 本地工作台</title><style>
+:root{color-scheme:light dark;font-family:system-ui,sans-serif;--line:color-mix(in srgb,CanvasText 22%,transparent)}*{box-sizing:border-box}body{max-width:1600px;margin:1.5rem auto;padding:0 1rem}section,.card{border:1px solid var(--line);border-radius:10px;padding:.8rem;margin:.8rem 0;background:Canvas}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:.6rem}.metric{font-size:1.25rem;font-weight:bold}.toolbar{display:flex;flex-wrap:wrap;align-items:end;gap:.55rem}.field{display:flex;flex-direction:column;gap:.2rem}button,input,select{font:inherit;padding:.48rem;border:1px solid var(--line);border-radius:6px}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}.scroll{overflow:auto;max-height:68vh}table{border-collapse:collapse;width:100%;min-width:1200px}th,td{text-align:left;padding:.5rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere}thead{position:sticky;top:0;background:Canvas;z-index:1}tbody tr:nth-child(even){background:color-mix(in srgb,CanvasText 5%,Canvas)}tbody tr.current{outline:2px solid #4b9b65;background:color-mix(in srgb,#4b9b65 14%,Canvas)}.badge{border-radius:99px;padding:.18rem .45rem;font-weight:bold}.clean{background:#c8f1d3;color:#155b2b}.flag{background:#ffe3a3;color:#684600}.hosting{background:#ffc9c9;color:#7c1717}.unknown{background:#ddd;color:#444}.actions{min-width:240px}#notice{min-height:1.5em}[hidden]{display:none!important}@media(max-width:600px){body{padding:0 .5rem}.field{flex:1 1 145px}button{min-height:42px}}
+</style></head><body><h1>VPN Gate 本地工作台</h1>
+<section><h2>状态面板</h2><div class="cards"><div class="card"><small>节点总数</small><div class="metric" id="total">—</div><small id="tiers">main — · spare —</small></div><div class="card"><small>纯净度分布</small><div id="puritySummary">—</div></div><div class="card"><small>平均评分 / 速度</small><div id="averages">—</div></div><div class="card"><small>Clash 状态 / 版本</small><div id="clashState">—</div></div><div class="card"><small>代理组 / 当前节点</small><div id="groupSummary">—</div><small id="currentNode"></small></div><div class="card"><small>报告 / 订阅来源</small><div id="sources">—</div></div><div class="card"><small>最近刷新</small><div id="lastRefresh">—</div><small>出口 IP：<span id="egress">未探测</span></small><button id="detect">按需探测</button></div></div><p id="banner" role="status"></p><label id="groupControl" hidden>代理组 <select id="groups"></select></label><button id="refresh">刷新状态</button></section>
+<section><h2>筛选与排序</h2><div class="toolbar"><label class="field">关键词<input id="search" type="search" placeholder="名称 / 服务器 / IP"></label><label class="field">tier<select id="tier"><option value="">全部</option><option>main</option><option>spare</option></select></label><label class="field">纯净度<select id="purity"><option value="">全部</option><option>干净</option><option>proxy标记</option><option>机房</option><option>未知</option></select></label><label class="field">协议<select id="proto"><option value="">全部协议</option></select></label><label class="field">最低评分<input id="minScore" type="number" step="any"></label><label class="field">最低速度 Mbps<input id="minSpeed" type="number" step="any"></label><label><input id="groupOnly" type="checkbox"> 仅当前组内</label><label class="field">排序字段<select id="sort"><option value="score">评分</option><option value="speed_mbps">速度</option><option value="sessions">会话</option><option value="delay">延迟</option><option value="name">名称</option></select></label><label class="field">顺序<select id="direction"><option value="desc">降序</option><option value="asc">升序</option></select></label><button id="reset">重置</button></div><p><strong id="count">显示 0 / 共 0</strong> · <button id="batch" disabled>测速可见节点</button> <span id="progress" role="status"></span></p></section>
+<section><h2>订阅与复制</h2><button id="download">下载 YAML</button><button id="copyYaml">复制 YAML</button><button id="copyLink">复制订阅链接</button><button id="copyVisible">复制筛选后节点配置片段</button><small>剪贴板不可用时会提示手动复制。</small></section><p id="notice" role="status" aria-live="polite"></p><div id="empty" hidden>暂无节点，请通过 --report 或 --config 指定文件。</div>
+<div class="scroll"><table><thead><tr><th>名称</th><th>服务器</th><th>端口</th><th>协议</th><th>评分</th><th>速度</th><th>会话</th><th>tier</th><th>纯净度</th><th>IP 一致性</th><th>延迟</th><th>操作</th></tr></thead><tbody id="nodes"></tbody></table></div>
+<script>'use strict';
+const token=new URLSearchParams(location.search).get('token')||'',$=id=>document.getElementById(id);let state={nodes:[],source:{},summary:{},clash:{alive:false,groups:[]}},delays=new Map(),busy=false;const val=x=>x==null?'未知':String(x),el=(tag,x)=>{let e=document.createElement(tag);e.textContent=val(x);return e},note=x=>$('notice').textContent=x,endpoint=p=>{let u=new URL(p,location.href);u.searchParams.set('token',token);return u.href};
+async function api(p,o={}){let r=await fetch(endpoint(p),{...o,headers:{'X-Console-Token':token,...o.headers}});if(!r.ok){let m='请求失败（'+r.status+'）';try{m=(await r.json()).error||m}catch(_){}throw Error(m)}return r}async function copy(s){try{if(!navigator.clipboard?.writeText)throw Error();await navigator.clipboard.writeText(s);note('已复制')}catch(_){window.prompt('剪贴板不可用，请手动复制：',s);note('剪贴板不可用，已提示手动复制')}}function button(label,fn){let b=el('button',label);b.onclick=()=>Promise.resolve().then(fn).catch(e=>note(e.message));return b}
+function grp(){return state.clash.groups.find(g=>g.name===$('groups').value)}function visible(){let g=grp(),q=$('search').value.trim().toLowerCase(),a=state.nodes.filter(n=>{let host=n.server??n.host??n.ip;return(!q||[n.name,host,n.ip].some(v=>String(v??'').toLowerCase().includes(q)))&&(!$('tier').value||n.tier===$('tier').value)&&(!$('purity').value||n.purity===$('purity').value)&&(!$('proto').value||String(n.proto??n.type??'未知')===$('proto').value)&&(!Number.isFinite(+$('minScore').value)||$('minScore').value===''||Number(n.score)>=+$('minScore').value)&&(!Number.isFinite(+$('minSpeed').value)||$('minSpeed').value===''||Number(n.speed_mbps)>=+$('minSpeed').value)&&(!$('groupOnly').checked||!!g&&g.all.includes(n.name))});let f=$('sort').value,d=$('direction').value==='asc'?1:-1;a.sort((x,y)=>{let A=f==='delay'?delays.get(x.name)?.value:f==='name'?x.name:x[f],B=f==='delay'?delays.get(y.name)?.value:f==='name'?y.name:y[f];if(A==null)return B==null?0:1;if(B==null)return-1;return(typeof A==='string'?A.localeCompare(B):A-B)*d});return a}
+function draw(){let rows=visible(),g=grp(),body=$('nodes');body.replaceChildren();$('count').textContent='显示 '+rows.length+' / 共 '+state.nodes.length;$('empty').hidden=!!state.nodes.length;$('batch').disabled=!state.clash.alive||busy;for(let n of rows){let r=document.createElement('tr');if(g&&g.now===n.name)r.className='current';for(let x of [n.name,n.server??n.host??n.ip,n.port,n.proto??n.type,n.score,n.speed_mbps,n.sessions,n.tier])r.append(el('td',x));let c=document.createElement('td'),badge=el('span',n.purity);badge.className='badge '+({'干净':'clean','proxy标记':'flag','机房':'hosting','未知':'unknown'}[n.purity]||'unknown');c.append(badge);if(g&&g.now===n.name)c.append(el('strong',' 当前'));r.append(c,el('td',n.remote_ip_match===true?'一致':n.remote_ip_match===false?'不一致':'未知'));let delay=delays.get(n.name);r.append(el('td',delay?(delay.ok?delay.value+' ms':'失败'):'未测'));let acts=document.createElement('td');acts.className='actions';acts.append(button('复制片段',()=>copy(n.snippet)));let sw=button('切到此节点',async()=>{await api('/api/clash/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({group:$('groups').value,name:n.name})});await refresh();note('已切换节点')});sw.disabled=!state.clash.alive||!g||!g.all.includes(n.name);acts.append(sw);let test=button('测速',()=>probe(n));test.disabled=!state.clash.alive;acts.append(test);r.append(acts);body.append(r)}}
+async function probe(n){try{let x=await(await api('/api/clash/delay?'+new URLSearchParams({name:n.name,timeout:'5000'}))).json();delays.set(n.name,{ok:true,value:x.delay})}catch(_){delays.set(n.name,{ok:false})}draw()}
+async function batch(){if(busy)return;let a=visible(),g=grp(),inGroup=a.filter(n=>g&&g.all.includes(n.name)),skip=a.length-inGroup.length;if(!state.clash.alive){note('Clash 不可用，无法测速');return}if(!inGroup.length){note('没有组内节点可测速；组外跳过 '+skip+' 个');return}busy=true;$('batch').disabled=true;let done=0,cursor=0;$('progress').textContent='已完成 0 / '+inGroup.length+'；组外跳过 '+skip+' 个';async function worker(){while(cursor<inGroup.length){let n=inGroup[cursor++];await probe(n);done++;$('progress').textContent='已完成 '+done+' / '+inGroup.length+'；组外跳过 '+skip+' 个'}}await Promise.all(Array.from({length:Math.min(4,inGroup.length)},worker));busy=false;draw();note('批量测速完成；组外跳过 '+skip+' 个')}
+function render(){let c=state.clash,s=state.summary||{},sel=$('groups'),old=sel.value;sel.replaceChildren();for(let g of c.groups){let o=el('option',g.name);o.value=g.name;sel.append(o)}if(c.groups.some(g=>g.name===old))sel.value=old;$('groupControl').hidden=!c.alive;$('clashState').textContent=c.alive?'已连接 · '+val(c.version):'只读降级 · '+(c.configured?val(c.error):'未配置');$('banner').textContent=c.alive?'Clash API 可用':'节点仍可只读查看和导出';let g=grp();$('groupSummary').textContent=g?g.name:'未连接';$('currentNode').textContent='当前节点：'+val(g&&g.now);$('total').textContent=val(s.total??state.nodes.length);$('tiers').textContent='main '+val(s.main)+' · spare '+val(s.spare);let d=s.purity||{};$('puritySummary').textContent=['干净','proxy标记','机房','未知'].map(k=>k+' '+val(d[k]??0)).join(' · ');$('averages').textContent='评分 '+val(s.average_score)+' · '+(s.average_speed_mbps==null?'速度未知':s.average_speed_mbps+' Mbps');let base=x=>x?String(x).split(/[\\/]/).pop():'未知';$('sources').textContent='报告：'+base(state.source.report)+' · 订阅：'+base(state.source.config);$('lastRefresh').textContent=new Date().toLocaleString();for(let id of ['download','copyYaml','copyLink','copyVisible'])$(id).disabled=!state.source.config;let p=$('proto'),oldProto=p.value,protocols=[...new Set(state.nodes.map(n=>String(n.proto??n.type??'未知')))].sort();p.replaceChildren(el('option','全部协议'));p.options[0].value='';for(let x of protocols){let o=el('option',x);o.value=x;p.append(o)}if(protocols.includes(oldProto))p.value=oldProto;draw()}
+async function refresh(){try{state=await(await api('/api/status')).json();render()}catch(e){state.clash={configured:state.clash.configured,alive:false,groups:[],error:e.message};render();note(e.message)}}
+for(let id of ['search','tier','purity','proto','minScore','minSpeed','groupOnly','sort','direction'])$(id).addEventListener('input',draw);$('reset').onclick=()=>{for(let id of ['search','tier','purity','proto','minScore','minSpeed'])$(id).value='';$('groupOnly').checked=false;$('sort').value='score';$('direction').value='desc';draw()};$('groups').onchange=()=>{let g=grp();$('groupSummary').textContent=g?g.name:'未连接';$('currentNode').textContent='当前节点：'+val(g&&g.now);draw()};$('refresh').onclick=refresh;$('batch').onclick=batch;
+$('detect').onclick=async()=>{ $('egress').textContent='探测中…';try{$('egress').textContent=val((await(await api('/api/egress')).json()).ip)}catch(e){$('egress').textContent='未知';note(e.message)}};$('download').onclick=()=>{let a=document.createElement('a');a.href=endpoint('/api/subscription');a.download='subscription.yaml';a.click()};$('copyYaml').onclick=async()=>{try{await copy(await(await api('/api/subscription')).text())}catch(e){note(e.message)}};$('copyLink').onclick=()=>copy(endpoint('/api/subscription'));$('copyVisible').onclick=()=>copy(visible().map(n=>n.snippet).join('\n'));refresh();setInterval(refresh,15000);
 </script></body></html>'''
 
 
@@ -377,11 +348,15 @@ def make_server(host, port, report=None, config=None, clash_api=None,
             if self.route == "/":
                 self.reply(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
             elif self.route == "/api/status":
-                self.json(200, {"nodes": load_nodes(report, config),
+                nodes = load_nodes(report, config)
+                summary = node_summary(nodes)
+                self.json(200, {"nodes": nodes, "summary": summary,
                                 "source": {"report": report, "config": config},
                                 "clash": _clash_status(api, clash_secret)})
             elif self.route == "/api/nodes":
-                self.json(200, {"nodes": load_nodes(report, config)})
+                nodes = load_nodes(report, config)
+                node_summary(nodes)
+                self.json(200, {"nodes": nodes})
             elif self.route == "/api/subscription":
                 if config is None:
                     self.json(404, {"error": "暂无订阅，请传入 --config"})

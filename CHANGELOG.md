@@ -3,6 +3,12 @@
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 版本规则（2026-12-11 定）：按天归组——2026-12-09 首发 v0.1、12-10 一批 v0.2、12-11 一批 v0.3；以后大改动进一位，小修记日志不跳号。日志中旧「v2 / v2.1 / v3」是内部迭代名，对应关系：v2、v2.1 属 v0.1，v3 重构属 v0.2。
 
+## v0.6.0 · 2026-12-15 · 网页控制台工作台
+
+- **改什么**：将 `scripts/console.py` 页面升级为中文工作台，加入节点状态汇总、四档纯净度、表格筛选/排序、当前节点标记、延迟列、最多 4 并发的可见节点测速、复制与订阅操作；API 增加 `summary` 和每节点 `purity`，`/api/nodes` 也提供 purity。刷新保留筛选控件与延迟结果，出口 IP 仍按需探测，订阅仍按原始字节下载。保留 token、CSP/no-store/nosniff、textContent、Clash secret 隔离、拒绝携凭据重定向、回环默认绑定及只读降级。
+- **为什么**：把原有查看和单项操作页扩展成可管理节点池的本地工作台，同时维持单文件标准库与既有安全边界。
+- **怎么验**：`python3 -B -m unittest discover -s tests` 实跑 **85 例全绿**；`python3 -m py_compile scripts/console.py` 通过。新增测试覆盖统计计数/纯净度分布/均值、四档 purity、工作台控件及页面无 `innerHTML`。未验真实 Mihomo、浏览器交互与剪贴板、真实出口 IP 探测。
+
 ## v0.5.2 · 2026-12-15 · 审查修复（重定向凭据 / 慢连接 / 上游上限）
 
 - **改什么**：①`scripts/deploy_worker.py` 的 Cloudflare API 调用禁用重定向跟随——urllib 默认跟随 30x 并把 `Authorization: Bearer <CF token>` 转发到重定向目标主机，现与 console.py 一致走 `_NoRedirect` opener，30x 按 HTTPError 返回 `success=False`（既有两例 mock 由 urlopen 改 build_opener）；②`scripts/console.py` Handler 连接设 10 秒 socket 超时，未认证慢连接（只发半截请求行）不再无限期占线程，测速等服务端内部长等待不受影响；③`_fetch_json` 上游响应上限 8 MiB，超限抛「上游响应过大」，不再一次性吃内存。`/api/egress` 上游失败返回 200 `{"ip": null}` 是既定降级口径（既有三例锁定），不改。

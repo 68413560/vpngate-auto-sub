@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 EGRESS_URL = "https://api.ipify.org?format=json"
+MAX_UPSTREAM_BYTES = 8 * 1024 * 1024
 REPORT_NAMES = ("report.json", "nodes.json", "build_clash-report.json")
 CONFIG_NAMES = ("sub.yaml", "subscription.yaml", "vpngate.yaml", "clash.yaml",
                 "mihomo.yaml", "config.yaml")
@@ -190,7 +191,9 @@ def _fetch_json(url, timeout, secret=None, method="GET", payload=None, decode=Tr
         opener = build_opener(ProxyHandler({}), _NoRedirect())
         with opener.open(Request(url, data=data, headers=headers, method=method),
                          timeout=timeout) as response:
-            raw = response.read()
+            raw = response.read(MAX_UPSTREAM_BYTES + 1)
+            if len(raw) > MAX_UPSTREAM_BYTES:
+                raise _UpstreamError("上游响应过大")
             return json.loads(raw) if decode and raw else {}
     except HTTPError as exc:
         status = exc.code
@@ -317,6 +320,13 @@ def make_server(host, port, report=None, config=None, clash_api=None,
         return value
 
     class Handler(BaseHTTPRequestHandler):
+        request_timeout = 10
+
+        def setup(self):
+            super().setup()
+            # 未认证慢连接不能无限期占用线程（请求行/头/体读取均受此限）。
+            self.connection.settimeout(self.request_timeout)
+
         def log_message(self, *args):
             # Default access logs include query tokens; keep them off stderr.
             pass

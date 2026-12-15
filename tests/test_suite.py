@@ -103,15 +103,29 @@ class DeployWorkerTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *args): return False
             def read(self): return b'{"success":true}'
-        with mock.patch.object(dep.urllib.request, "urlopen", return_value=Response()) as open_url:
+        opener = mock.Mock()
+        opener.open.return_value = Response()
+        with mock.patch.object(dep.urllib.request, "build_opener", return_value=opener):
             result = dep.call("dummy-token", "POST", "/accounts/a", {"x": 1})
         self.assertEqual(result, {"success": True})
-        request = open_url.call_args.args[0]
+        request = opener.open.call_args.args[0]
         self.assertEqual(json.loads(request.data), {"x": 1})
         self.assertNotIn("dummy-token", request.full_url)
 
+    def test_call_does_not_follow_redirects_with_token(self):
+        # urllib 默认跟随重定向会把 Authorization 转发到目标主机，必须禁用。
+        self.assertIsNone(dep._NoRedirect().redirect_request(
+            None, None, 302, "Found", {}, "https://elsewhere.example/"))
+        opener = mock.MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value = b'{"success":true}'
+        with mock.patch.object(dep.urllib.request, "build_opener", return_value=opener) as build:
+            dep.call("dummy-token", "GET", "/path")
+        self.assertIsInstance(build.call_args.args[0], dep._NoRedirect)
+
     def test_call_network_error_is_returned_without_credentials(self):
-        with mock.patch.object(dep.urllib.request, "urlopen", side_effect=OSError("offline")):
+        opener = mock.Mock()
+        opener.open.side_effect = OSError("offline")
+        with mock.patch.object(dep.urllib.request, "build_opener", return_value=opener):
             result = dep.call("token", "GET", "/path")
         self.assertFalse(result["success"])
         self.assertIn("offline", result["errors"][0]["message"])

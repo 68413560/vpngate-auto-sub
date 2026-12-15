@@ -330,6 +330,26 @@ class ConsoleTests(unittest.TestCase):
             for query in ("", "?name=", "?name=x&timeout=bad", "?name=x&timeout=0", "?name=x&timeout=60001"):
                 self.assertEqual(self.request(url, "/api/clash/delay" + query)[0], 400)
 
+    def test_upstream_response_over_cap_is_rejected(self):
+        response = mock.Mock()
+        response.__enter__ = mock.Mock(return_value=response)
+        response.__exit__ = mock.Mock(return_value=False)
+        response.read.side_effect = lambda n=-1: b"x" * n
+        opener = mock.Mock()
+        opener.open.return_value = response
+        with mock.patch.object(console, "build_opener", return_value=opener):
+            with self.assertRaises(console._UpstreamError):
+                console._fetch_json("http://127.0.0.1/upstream", 3)
+        response.read.assert_called_once_with(console.MAX_UPSTREAM_BYTES + 1)
+
+    def test_handler_socket_timeout_is_ten_seconds(self):
+        with mock.patch.object(console, "discover", return_value=None):
+            server, _ = console.make_server("127.0.0.1", 0, token="test-token")
+        try:
+            self.assertEqual(server.RequestHandlerClass.request_timeout, 10)
+        finally:
+            server.server_close()
+
     def test_failed_egress_is_200_with_null(self):
         with refused_url() as upstream, self.server(egress_url=upstream) as (url, _):
             code, _, value = self.request(url, "/api/egress")

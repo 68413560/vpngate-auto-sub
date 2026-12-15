@@ -1,6 +1,6 @@
 # vpngate-home：日韩家宽技能包
 
-中文 | [English](README.en.md) · 版本 v0.5.1
+中文 | [English](README.en.md) · 版本 v0.5.2
 
 [![GitHub stars](https://img.shields.io/github/stars/erick-hj010/vpngate-auto-sub?cacheSeconds=60)](https://github.com/erick-hj010/vpngate-auto-sub/stargazers)
 

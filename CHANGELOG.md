@@ -3,6 +3,11 @@
 每条写清：改了什么、修的是哪个 bug、怎么验的。新的在上。
 版本规则（2026-12-11 定）：按天归组——2026-12-09 首发 v0.1、12-10 一批 v0.2、12-11 一批 v0.3；以后大改动进一位，小修记日志不跳号。日志中旧「v2 / v2.1 / v3」是内部迭代名，对应关系：v2、v2.1 属 v0.1，v3 重构属 v0.2。
 
+## v0.5.2 · 2026-12-15 · 审查修复（重定向凭据 / 慢连接 / 上游上限）
+
+- **改什么**：①`scripts/deploy_worker.py` 的 Cloudflare API 调用禁用重定向跟随——urllib 默认跟随 30x 并把 `Authorization: Bearer <CF token>` 转发到重定向目标主机，现与 console.py 一致走 `_NoRedirect` opener，30x 按 HTTPError 返回 `success=False`（既有两例 mock 由 urlopen 改 build_opener）；②`scripts/console.py` Handler 连接设 10 秒 socket 超时，未认证慢连接（只发半截请求行）不再无限期占线程，测速等服务端内部长等待不受影响；③`_fetch_json` 上游响应上限 8 MiB，超限抛「上游响应过大」，不再一次性吃内存。`/api/egress` 上游失败返回 200 `{"ip": null}` 是既定降级口径（既有三例锁定），不改。
+- **怎么验**：`python3 -B -m unittest discover -s tests` 83 用例全绿（新增 3 例：deploy 重定向不跟随且 opener 带 _NoRedirect、上游超 8 MiB 拒绝、Handler 超时 10 秒）；未联网实测 Cloudflare API 重定向与真实 Mihomo/egress 上游，均为本地 mock/回环验证。三语 README 版本更新为 v0.5.2。
+
 ## v0.5.1 · 2026-12-14 · 网页控制台小样（可选组件）
 
 - **改什么**：新增纯 Python 标准库单文件 `scripts/console.py`，内嵌中文页面；读取报告与订阅，按名称合并节点字段、保留原始 YAML 配置片段，提供信誉展示、按需出口 IP 探测和订阅导出。显式配置 Clash/Mihomo 本地 API 后探活，成功才显示代理组切换与每节点延迟测速，失败自动降级只读；每行可复制片段与带 token 的订阅链接。默认仅绑定 `127.0.0.1`，随机 token 保护所有页面和 API，非回环绑定警告；添加 CSP/no-store/nosniff，动态文本用 textContent 防 XSS，Clash secret 仅通过 Bearer 头发送并阻止上游重定向携带凭据。中文 README 补启动、三层机制与安全说明，三语 README 第 3 行版本更新为 v0.5.1；原有三个脚本不变。

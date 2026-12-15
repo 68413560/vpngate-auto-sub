@@ -27,6 +27,13 @@ API = "https://api.cloudflare.com/client/v4"
 PLACEHOLDER = "REPLACE-WITH-YOUR-OWN-UUID"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """禁止跟随重定向：urllib 默认会把 Authorization 头转发到重定向目标。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def call(token, method, path, body=None, ctype="application/json"):
     data = None
     headers = {"Authorization": f"Bearer {token}"}
@@ -35,7 +42,8 @@ def call(token, method, path, body=None, ctype="application/json"):
         headers["Content-Type"] = ctype
     req = urllib.request.Request(API + path, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(req, timeout=60) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         raw = e.read().decode(errors="replace")

@@ -1,6 +1,6 @@
 # vpngate-home: Japan/Korea Residential Exit Skill Pack
 
-[中文](README.md) | English · Version v0.5.1
+[中文](README.md) | English · Version v0.5.2
 
 [![GitHub stars](https://img.shields.io/github/stars/erick-hj010/vpngate-auto-sub?cacheSeconds=60)](https://github.com/erick-hj010/vpngate-auto-sub/stargazers)
 

@@ -61,8 +61,10 @@ Typical cron (every 30 minutes, flock against overlap):
 """
 import argparse
 import base64
+import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -512,6 +514,36 @@ def check_password(value, label):
                           for ch in bad)
         raise ValueError("%s 含不能原样写入 YAML 的字符 %s；请换用不含双引号和反斜杠的密码"
                          % (label, shown))
+def valid_public_host(host):
+    """True if --public-host is an IP literal or a DNS hostname. The value
+    is emitted into client.yaml's `server:` field and into the ss:// link;
+    a value with a space, a '#' or a colon-then-space would silently yield
+    a broken client config (write_client_files writes the YAML without
+    parsing it), so reject it before any harvesting."""
+    if not host or len(host) > 253:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    host = host.rstrip(".")
+    if not host:
+        return False
+    return all(label and len(label) <= 63 and re.fullmatch(
+        r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+        for label in host.split("."))
+
+
+def public_host_error(host):
+    """Error message for an unusable --public-host, or None. The
+    YOUR_SERVER_ADDRESS placeholder is allowed (it only triggers the
+    existing warning in write_client_files)."""
+    if host == "YOUR_SERVER_ADDRESS":
+        return None
+    if not valid_public_host(host):
+        return "--public-host 不是合法的 IP 或域名（当前值 %r）" % host
+    return None
 
 
 def get_password(path, explicit, label):
@@ -545,7 +577,13 @@ def ss_link(name, pw, port):
     raw = ("chacha20-ietf-poly1305:%s" % pw).encode()
     enc = b64.urlsafe_b64encode(raw).decode().rstrip("=")
     from urllib.parse import quote
-    return "ss://%s@%s:%d#%s" % (enc, PUBLIC_HOST, port, quote(name))
+    host = PUBLIC_HOST
+    try:
+        if ipaddress.ip_address(host).version == 6:
+            host = "[%s]" % host
+    except ValueError:
+        pass
+    return "ss://%s@%s:%d#%s" % (enc, host, port, quote(name))
 
 
 GW_DNS = 'dns:\n  enable: true\n  listen: 127.0.0.1:1053\n  ipv6: false\n  enhanced-mode: redir-host\n  nameserver:\n    - https://8.8.8.8/dns-query#自动切换\n    - https://1.1.1.1/dns-query#自动切换\n  proxy-server-nameserver:\n    - 223.5.5.5\n    - 8.8.8.8\n  default-nameserver:\n    - 223.5.5.5\n'
@@ -563,7 +601,7 @@ ipv6: false
 """ + CL_DNS + """proxies:
   - name: "%s家宽网关"
     type: ss
-    server: %s
+    server: "%s"
     port: %d
     cipher: chacha20-ietf-poly1305
     password: "%s"
@@ -1167,6 +1205,10 @@ def main():
             except ValueError as e:
                 log("ERROR: %s" % e)
                 return 1
+    host_error = public_host_error(args.public_host)
+    if host_error:
+        log("ERROR: %s" % host_error)
+        return 1
 
     DIR = os.path.abspath(args.dir)
     os.makedirs(DIR, exist_ok=True)

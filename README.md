@@ -32,7 +32,7 @@ npx skills add erick-hj010/vpngate-auto-sub
 照 `SKILL.md` 做，顺序是：第 0 步选形态 → 按形态的步骤执行。三个脚本：
 
 - `scripts/build_clash.py`：拉清单 → 验 IP 排位 → 生成带每国自动测速组的 Mihomo 订阅（默认 JP,KR 双池，订阅形态与合并形态用）
-- `scripts/harvest.py`：跑在境外小机上的收割器，每 30 分钟逐国实测全池、养池、换班、管每国钉死入口（网关与 Docker 网关形态用）
+- `scripts/harvest.py`：跑在境外小机上的收割器，每 30 分钟逐国实测全池、养池、换班、管每国钉死入口（网关与 Docker 网关形态用）。可选 `--risk-scoring`（默认关），开启后会把节点 IP 发给评分源，选钉优先低风险
 - `scripts/deploy_worker.py`：把前置 Worker 推到你自己的 Cloudflare 免费账号并绑域名（Worker 前置形态用，不用服务器）
 
 模板在 `templates/`：机场合并配置、网关配置、Worker 前置代码与 Worker 合并配置各一份，占位符都有注释。

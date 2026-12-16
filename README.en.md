@@ -32,7 +32,7 @@ It will first inventory what you have — an existing proxy subscription means m
 Follow `SKILL.md`: step 0 picks a deployment mode, then execute that mode's steps. Three scripts:
 
 - `scripts/build_clash.py` — fetch the node list, rank IPs, generate a Mihomo subscription with per-country auto speed-test groups (default JP,KR dual pool; merge mode and direct mode)
-- `scripts/harvest.py` — the harvester that runs on your overseas VPS: every 30 minutes it live-tests each country pool, maintains it, rotates dead nodes, and manages the per-country pinned entries (gateway and Docker gateway modes)
+- `scripts/harvest.py` — the harvester that runs on your overseas VPS: every 30 minutes it live-tests each country pool, maintains it, rotates dead nodes, and manages the per-country pinned entries (gateway and Docker gateway modes). Optional `--risk-scoring` (off by default) sends node IPs to a scoring service and prefers low-risk pins
 - `scripts/deploy_worker.py` — push the front-hop Worker to your own free Cloudflare account and bind a domain (Worker mode, no server needed)
 
 Templates live in `templates/`: subscription-merge config, gateway config, Worker front code, and Worker merge config, each with commented placeholders.

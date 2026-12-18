@@ -96,6 +96,7 @@ STD_POOL = MIHOMO = SERVICE = None
 COUNTRIES = ["JP", "KR"]
 PIN_PORTS = {}  # country -> port, filled by main()
 TOP_N = 8
+QUALITY = "balanced"
 CONCURRENCY = 4
 TEST_TIMEOUT = 25
 RISK_SCORING = False
@@ -1133,9 +1134,9 @@ def harvest_country(raw, country, state):
         (_, _, _, r) = item
         v = verdicts.get(r["IP"])
         tier = 0 if (v and not v["proxy"]) else 1
-        return (tier,
-                -int(nodes_state.get(r["IP"], {}).get("alive_count", 0)),
-                -item[0])
+        primary = -int(item[1]) if QUALITY == "fast" else -int(item[0])
+        return (tier, primary,
+                -int(nodes_state.get(r["IP"], {}).get("alive_count", 0)), -item[0])
 
     # Known-good (alive + hosting=false) is the only pin-eligible tier.
     # Unknown-verdict alive nodes (ip-api partial failure) are NOT
@@ -1437,7 +1438,7 @@ def _log_harvest_summary(country, stats, pref_by_country):
 
 def main():
     global DIR, STATE_PATH, LOG_PATH, CONFIG, NEWCFG, STD_POOL
-    global MIHOMO, SERVICE, COUNTRIES, TOP_N, CONCURRENCY, TEST_TIMEOUT
+    global MIHOMO, SERVICE, COUNTRIES, TOP_N, CONCURRENCY, TEST_TIMEOUT, QUALITY
     global SS_PORT, PIN_PORT, PIN_PORTS, PUBLIC_HOST, NO_RESTART
     global POOL_VERIFY, POOL_VERIFY_BUDGET
     global UR_URL, UR_PORT
@@ -1454,6 +1455,9 @@ def main():
                     help="country code(s), comma-separated (default: JP,KR "
                          "dual pool; RU/TH thin spare pools; single code = "
                          "legacy single pool)")
+    ap.add_argument("--preset", choices=sorted(bc.COUNTRY_PRESETS), help="named country set; overrides --country")
+    ap.add_argument("--quality", choices=("clean", "balanced", "fast"), default="balanced",
+                    help="selection tier shared with build_clash")
     ap.add_argument("--mihomo", default="mihomo",
                     help="path to the Mihomo binary, >= 1.19.34 "
                          "(default: mihomo on PATH)")
@@ -1516,6 +1520,11 @@ def main():
     ap.add_argument("--risk-unknown-score", type=int, default=60,
                     help="sort unknown risks at this score (default: 60)")
     args = ap.parse_args()
+    try:
+        COUNTRIES = bc.expand_countries(args.country, args.preset)
+    except ValueError as e:
+        ap.error(str(e))
+    QUALITY = args.quality
     if args.top_n < 1:
         ap.error("--top-n must be >= 1")
     if args.pool_verify_budget < 0:
@@ -1559,7 +1568,7 @@ def main():
     STD_POOL = os.path.join(DIR, "pool.std.yaml")
     MIHOMO = args.mihomo
     SERVICE = args.service
-    COUNTRIES = bc.parse_countries(args.country)
+    # COUNTRIES was expanded above so --preset and --country share one parser.
     if not COUNTRIES:
         log("ERROR: no country given")
         return 1

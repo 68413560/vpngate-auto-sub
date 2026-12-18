@@ -86,7 +86,7 @@ proxy-groups:
     type: url-test
     url: "https://1.1.1.1/cdn-cgi/trace"
     expected-status: 200
-    interval: 180
+    interval: 30
     tolerance: 80
     lazy: false
     proxies:
@@ -96,7 +96,7 @@ proxy-groups:
     type: url-test
     url: "https://1.1.1.1/cdn-cgi/trace"
     expected-status: 200
-    interval: 180
+    interval: 30
     tolerance: 80
     lazy: false
     proxies:
@@ -106,7 +106,7 @@ proxy-groups:
     type: fallback
     url: "https://1.1.1.1/cdn-cgi/trace"
     expected-status: 200
-    interval: 180
+    interval: 30
     lazy: false
     proxies:
       - "优选"
@@ -118,7 +118,7 @@ proxy-groups:
     type: fallback
     url: "https://1.1.1.1/cdn-cgi/trace"
     expected-status: 200
-    interval: 180
+    interval: 30
     lazy: false
     proxies:
       - "<PINNED_NODE_NAME>"

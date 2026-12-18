@@ -1,76 +1,79 @@
-# 形态四（Worker 前置）完整配置模板
-#
-# 合并方法：
-# 1. 先部署 Worker（scripts/deploy_worker.py），拿到 FRONT 节点片段，
-#    把下面 FRONT 的 <FRONT_HOST> 和 <UUID> 换成脚本打印的值
-# 2. 生成家宽池（只要 TCP 节点，Worker 带不了 UDP）：
-#      python3 scripts/build_clash.py --country JP,KR --tcp-only --out vpngate-jp-kr.yaml
-# 3. 把 vpngate-jp-kr.yaml 里 proxies: 段的节点整块粘到下面「家宽节点粘贴处」，
-#    并给每个节点块末尾补一行：dialer-proxy: "FRONT"
-#    节点名同步补进「家宽出口」组的名单
-# 4. 保鲜：家宽名单过期后重跑第 2 步、重新粘贴合并（生成文件会覆盖，
-#    FRONT 和 dialer-proxy 每次都要重加，这是已知代价）
-#
-# 红线：FRONT 只能被 dialer-proxy 引用，绝不能放进任何测速/选择组。
-# 一旦 FRONT 被测速组选中，出口就变成 Cloudflare 的机房 IP，整条链白搭。
-
+# 多前置模板；完整自动拼装路径见 MOBILE.md。家宽节点 dialer-proxy: 前置
 mixed-port: 7890
 mode: rule
 log-level: info
 ipv6: false
-# DNS 跟流量一起从家宽出口走（#家宽出口），fake-ip 保证本机不抢先本地解析：
-# 不写这段，域名可能在本地或前置机房解析，出口再干净也会被 DNS 出卖。
 dns:
   enable: true
   ipv6: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   nameserver:
-    - https://8.8.8.8/dns-query#家宽出口
-    - https://1.1.1.1/dns-query#家宽出口
+  - https://8.8.8.8/dns-query#家宽出口
+  - https://1.1.1.1/dns-query#家宽出口
   default-nameserver:
-    - 223.5.5.5
-
+  - 223.5.5.5
 proxies:
-  # ↓↓↓ FRONT：Worker 前置（占位符换成 deploy_worker.py 打印的值）↓↓↓
-  - name: "FRONT"
-    type: vless
-    server: <FRONT_HOST>
-    port: 443
-    uuid: <UUID>
-    tls: true
-    servername: <FRONT_HOST>
-    network: ws
-    udp: false
-    ws-opts:
-      path: "/"
-      headers:
-        Host: <FRONT_HOST>
-
-  # ↓↓↓ 家宽节点粘贴处（每个节点末尾记得加 dialer-proxy: "FRONT"）↓↓↓
-  # 示例形状（粘贴时换成真实节点）：
-  # - name: "JP-01-vpnxxxx"
-  #   type: openvpn
-  #   server: 203.0.113.10
-  #   port: 1571
-  #   proto: tcp
-  #   ...（其余字段照生成文件原样）...
-  #   dialer-proxy: "FRONT"
-
+- name: FRONT
+  type: vless
+  server: <FRONT_HOST>
+  port: 443
+  uuid: <UUID>
+  tls: true
+  servername: <FRONT_HOST>
+  network: ws
+  udp: false
+  ws-opts:
+    path: /
+    headers:
+      Host: <FRONT_HOST>
+- name: Worker-A
+  type: vless
+  server: front-a.example.com
+  port: 443
+  uuid: <UUID-A>
+  tls: true
+  servername: front-a.example.com
+  network: ws
+  udp: false
+  ws-opts:
+    path: /
+    headers:
+      Host: front-a.example.com
+- name: Worker-B
+  type: vless
+  server: front-b.example.net
+  port: 443
+  uuid: <UUID-B>
+  tls: true
+  servername: front-b.example.net
+  network: ws
+  udp: false
+  ws-opts:
+    path: /
+    headers:
+      Host: front-b.example.net
 proxy-groups:
-  - name: "家宽出口"
-    type: url-test
-    url: "https://1.1.1.1/cdn-cgi/trace"
-    expected-status: 200
-    interval: 180
-    proxies:
-      # 把粘贴进来的家宽节点名逐个列在这里（不要写 FRONT）
-      - "JP-01-vpnxxxx"
-  - name: "节点选择"
-    type: select
-    proxies:
-      - "家宽出口"
-      - DIRECT
-
+- name: 前置
+  type: fallback
+  proxies:
+  - Worker-A
+  - Worker-B
+  - REJECT
+  url: https://1.1.1.1/cdn-cgi/trace
+  interval: 30
+  lazy: false
+  timeout: 3000
+- name: 家宽出口
+  type: url-test
+  url: https://1.1.1.1/cdn-cgi/trace
+  expected-status: 200
+  interval: 30
+  proxies:
+  - JP-01-vpnxxxx
+- name: 节点选择
+  type: select
+  proxies:
+  - 家宽出口
 rules:
-  - MATCH,节点选择
+- MATCH,节点选择

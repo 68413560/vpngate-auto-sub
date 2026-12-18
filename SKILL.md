@@ -1,6 +1,6 @@
 ---
 name: vpngate-home
-version: 0.5.0
+version: 0.8.0
 description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽出口（JP+KR 双池自动筛选/测活/换班/保鲜，每国一个钉死入口 fail-closed；俄泰小池备胎可选；可选 URnetwork 兜底出口，池全灭或需日韩以外国家时明示降级）。五种形态按家底选：机场合并、境外小机网关、海外直连、Cloudflare Worker 前置、Docker 网关。用户要日本/韩国住宅 IP、家宽出口、VPN Gate 节点池时使用。
 ---
 
@@ -8,7 +8,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
 
 一句话：把 VPN Gate 的公开志愿者节点，变成能长期用的日韩家庭宽带出口——JP+KR 双池自动筛选、自动换班、自动保鲜，出口 IP 是日本/韩国居民家的宽带，不是机房。
 
-本文件写给执行者：任何有 shell、文件读写和网络访问能力的智能体都能照此执行；人也可以照着手动做。默认日韩双池（JP,KR）。
+本文件写给执行者：任何有 shell、文件读写和网络访问能力的智能体都能照此执行；人也可以照着手动做。默认日韩双池（JP,KR）。支持 `--preset 日韩|亚太|欧美|全球精选` 选择国家组合，并可用 `--quality clean|balanced|fast` 按纯净、均衡或速度优先选池。
 
 **覆盖边界（先说清）**：本技能覆盖日本、韩国两国（VPN Gate 清单里这两国志愿者池够厚：2026-12-12 实查 JP 志愿者 29 个、KR 38 个）；俄罗斯、泰国是小池备胎（同日实查 RU 8 个、TH 4 个），`--country JP,KR,RU,TH` 可选加入，池薄、换班空间小。其他国家 VPN Gate 清单里节点为零或个位数，构不成池，不要硬凑——需要其他国家或池全灭兜底，走下方可选的「兜底出口（URnetwork）」。
 
@@ -44,7 +44,7 @@ description: 把 VPN Gate 公开志愿者节点搭成可长期用的日韩家宽
 | 使用者情况 | 形态 | 一句话原理 |
 |---|---|---|
 | 已有机场订阅（任何能用的境外节点） | 形态一：机场合并 | 机场当过路门房负责出境，家宽当最终出口 |
-| 有一台境外 Linux 小机（自己的/租的/免费领的） | 形态二：网关 | 池子和换班全在机器上跑，手机只连一个普通入口 |
+| 有一台境外 Linux 小机（自己的/租的/免费领的） | 形态二：网关 | 池子和换班全在机器上跑，手机只连一个普通入口；优先一键部署 `sudo bash scripts/install.sh`（`--dry-run` 预览、失败回滚、`--doctor` 自检） |
 | 人在海外 | 形态三：直连订阅 | 无干扰，订阅导入即用 |
 | 什么都没有（只有国内网络） | 形态四：Worker 前置 | 免费 Cloudflare 账号上的一个小程序当前置，不用服务器、不用机场 |
 | 有境外小机，但不想往宿主机装东西 / 机器上已经在跑 Docker | 形态五：Docker 网关 | 形态二的网关整套装进容器，宿主机只留一个容器和一个数据卷 |
@@ -727,3 +727,27 @@ python3 scripts/harvest.py --dir <工作目录> --mihomo <mihomo 二进制路径
 - `--pool-verify-budget`：每国独立的池验证预算，默认 300 秒，`0` 不限时，负数无效。按耗时构成估算（非实测）：成功节点通常有固定等待 2 + 3 秒和两次 curl 出口请求，约 6–9 秒；`TOP_N=8` 全过约 1 分钟/国。失败节点最坏会发起 3 次 curl，每次上限 25 秒，另有启动、重试等待和清理开销。默认双国串行验证预算合计约 10 分钟；只在开测前检查预算，不中断在途测试，因此每国还可能多花最后一个节点的最坏耗时。这不是整轮收割的硬上限。
 - 网关 url-test/fallback 检查间隔为 30 秒（url-test `tolerance: 50`，两组 `timeout: 3000`）；客户端订阅仍为 180 秒。controller 仅监听 `127.0.0.1:9090`，通过 `controller-secret.txt`（0600）中的持久化随机 secret 鉴权，绝不可对外发布 9090 端口。
 - 依赖：python3、openvpn 二进制、Mihomo ≥ 1.19.34、curl（生产路径实测用）
+# v0.8 池子加厚
+
+`build_clash.py` 默认 `--top-n 16`，会把每国全部合格行送入 ip-api（缓存复用并按批次上限分批）。hosting 与 public-vpn 永远显示为备胎；`clean` 不接纳备胎，`balanced/fast` 可补满。默认 `<out>.state.json` 累积 72 小时快照，损坏自动退回单次快照；`--no-state` 可关闭。主 API 与日文 API 默认并集；第三方 jsDelivr 镜像默认关闭，`VPNGATE_USE_MIRROR=1` 才并集，镜像经过同一 CSV/信誉/测活流程，报告输出端点贡献与漏斗。源头仍是部分志愿者清单，池厚不代表全网覆盖。
+
+## 手机国内连接加固
+
+以 [MOBILE.md](MOBILE.md) 为本轮入口部署与订阅拼装的最新说明，旧形态一的机场回退描述由全灭不直连取代。前置可进入专用测速组，但不得成为最终出口。手机内核版本需现场核对。
+
+## 场景预设（仅在已有可用外网前置时）
+
+`build_clash.py --scenario privacy|ai|streaming|gaming|shopping|devtest|rotation` 映射国家、quality 与节点数：privacy=JP/KR clean 8；ai=US/GB/DE/JP balanced 12；streaming=JP/US/GB/DE balanced 12；gaming=JP/KR fast 8；shopping=JP/US/GB/DE clean 8；devtest=全球精选 balanced 16；rotation=JP/KR fast 16。场景用途仅为合法隐私、地区内容可用性及开发测试。当前生成器健康检查固定 180 秒，自动切换组均自动；钉死入口可在生成配置中手动选择。
+
+## 自动保鲜
+
+可用 `DEST=/私有托管路径 SCENARIO=privacy scripts/refresh_subscription.sh`，每 3–7 天由 cron 调用。配置 Mihomo CLI 后会先生成、可选合并、`mihomo -t` 校验，通过后才原子替换；失败保留旧文件。托管端应设为私有，订阅链接、凭据及私钥不得提交或公开。示例：`17 4 */3 * * DEST=/srv/private/sub.yaml SCENARIO=privacy /path/to/repo/scripts/refresh_subscription.sh`。流媒体/AI 解锁没有实测，不作结论。
+
+### 断线恢复预算（设计值，未真机实测）
+| 故障 | 发现 | 切换 | 总预算 |
+|---|---|---|---|
+| 家宽节点死（自动池） | 健康检查 ≤30 秒 | fallback/url-test 切下一节点 | ≤60 秒 |
+| 前置死（多前置） | 健康检查 ≤30 秒 | fallback 切下一前置 | ≤60 秒 |
+| Mihomo 进程死 | systemd 立即发现 | RestartSec=2 拉起 | ≤10 秒 |
+| 网关机器重启 | systemd 自启 | 池子用上次配置先起、收割随后刷新 | ≤60 秒恢复入口 |
+| 钉死节点死 | 下一轮收割（约 30 分钟） | 换钉 | **例外**：钉死 fail-closed，恢复慢于一分钟；要快恢复用自动池入口 |

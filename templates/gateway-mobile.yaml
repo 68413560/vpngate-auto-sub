@@ -1,0 +1,20 @@
+proxies:
+  - name: Gateway-HY
+    type: hysteria2
+    server: gateway.example.com
+    port: 8443
+    password: <HY_PASSWORD>
+    obfs: salamander
+    obfs-password: <OBFS_PASSWORD>
+    sni: gateway.example.com
+    skip-cert-verify: false
+  - name: Gateway-WS
+    type: trojan
+    server: gateway.example.com
+    port: 8443
+    password: <TROJAN_PASSWORD>
+    sni: gateway.example.com
+    skip-cert-verify: false
+    network: ws
+    ws-opts:
+      path: /mobile

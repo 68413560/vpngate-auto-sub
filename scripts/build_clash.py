@@ -41,9 +41,22 @@ import urllib.request, urllib.error, urllib.parse
 # attack vector, not a data-quality issue. If your egress cannot reach
 # the HTTPS endpoint, the fetch fails loudly and the previous config
 # stays in place.
-API_URLS = ("https://www.vpngate.net/api/iphone/",)
+API_URLS = ("https://www.vpngate.net/api/iphone/",
+            "https://www.vpngate.jp/api/iphone/")
+MIRROR_URL = "https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@latest/data/vpngate.csv"
 FETCH_TIMEOUT = 30          # seconds per attempt, for the online CSV fetch
-CAND_EXTRA = 6              # candidate net = TOP_N + CAND_EXTRA, so demotion has material to work with
+CAND_EXTRA = 6
+COUNTRY_PRESETS = {"日韩": ["JP", "KR"], "JP-KR": ["JP", "KR"],
+                   "亚太": ["JP", "KR", "TH", "SG", "AU"],
+                   "欧美": ["US", "CA", "GB", "DE", "FR", "NL"],
+                   "全球精选": ["JP", "KR", "US", "GB", "DE", "AU"]}
+SCENARIOS = {
+    "privacy": ("JP,KR", "clean", 8, 30, 8), "ai": ("US,GB,DE,JP", "balanced", 16, 30, 12),
+    "streaming": ("JP,US,GB,DE", "balanced", 16, 30, 12), "gaming": ("JP,KR", "fast", 8, 30, 8),
+    "shopping": ("JP,US,GB,DE", "clean", 16, 30, 8), "devtest": ("全球精选", "balanced", 16, 30, 16),
+    "rotation": ("JP,KR", "fast", 16, 30, 16),
+}
+RECOVERY_INTERVAL = 30
 BATCH_MAX = 100             # ip-api /batch hard limit per request
 CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ip_check_cache.json")
 CACHE_TTL = 6 * 3600
@@ -52,6 +65,7 @@ UR_PROXY_NAME = "UR兜底"  # optional URnetwork hosted-proxy fallback (v0.5.0)
 CHECK_ENABLED = os.environ.get("VPNGATE_IP_CHECK", "1") != "0"
 CHECK_BUDGET = float(os.environ.get("VPNGATE_IP_CHECK_BUDGET")
                      or os.environ.get("VPNGATE_CHECK_BUDGET", "25"))  # seconds, whole check stage
+LAST_ENDPOINT_STATS = {}
 
 
 REQUIRED_CSV_FIELDS = ("HostName", "IP", "CountryShort", "Score", "Speed",
@@ -107,7 +121,12 @@ def fetch_csv_text(csv_path):
             print("ERROR: local CSV snapshot invalid: %s" % e, file=sys.stderr)
             sys.exit(1)
     last_err = None
-    for url in API_URLS:
+    urls = list(API_URLS)
+    if os.environ.get("VPNGATE_USE_MIRROR", "0") == "1":
+        urls.append(MIRROR_URL)
+    chunks = []
+    endpoint_stats = {}
+    for url in urls:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         try:
             with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
@@ -116,13 +135,24 @@ def fetch_csv_text(csv_path):
                 if declared is not None and int(declared) != len(body):
                     raise ValueError("truncated response: Content-Length "
                                      "%s, got %d bytes" % (declared, len(body)))
-            return validate_csv_text(body.decode("utf-8", errors="replace"))
+            text = validate_csv_text(body.decode("utf-8", errors="replace"))
+            endpoint_stats[url] = len(parse_rows(text, "JP"))
+            chunks.append(text)
+            continue
         except Exception as e:
             last_err = e
             print("WARN: fetch from %s failed (%s)" % (url, e), file=sys.stderr)
-    print("ERROR: failed to fetch VPN Gate list from all endpoints: %s" % last_err,
-          file=sys.stderr)
-    sys.exit(1)
+    if not chunks:
+        print("ERROR: failed to fetch VPN Gate list from all endpoints: %s" % last_err, file=sys.stderr)
+        sys.exit(1)
+    # Merge valid endpoint snapshots, preserving the first header/markers.
+    lines = [l for l in chunks[0].splitlines() if l and not l.startswith("*")]
+    for text in chunks[1:]:
+        body = [l for l in text.splitlines() if l and not l.startswith("*")]
+        lines.extend(body[1:] if body and body[0].startswith("#") else body[1:])
+    merged = "*vpn_servers\n" + "\n".join(lines) + "\n*\n"
+    globals()["LAST_ENDPOINT_STATS"] = endpoint_stats
+    return validate_csv_text(merged)
 
 
 def parse_rows(raw, country):
@@ -473,9 +503,17 @@ def _remote_unverified(server):
         return True
 
 
-def build_country_pool(raw, country, top_n, min_main, tcp_only):
+def build_country_pool(raw, country, top_n, min_main, tcp_only, quality="balanced", state=None):
     """One country's pool: (proxy_blocks, names, report, verdicts, degraded, elapsed)."""
     rows = parse_rows(raw, country)
+    now = time.time()
+    seen_ips = {x[3].get("IP") for x in rows}
+    for ent in (state or {}).get(country, {}).values():
+        if ent.get("ip") in seen_ips or now - ent.get("last_seen", 0) > 72 * 3600:
+            continue
+        r = ent.get("row")
+        if r:
+            rows.append((int(r.get("Score", 0)), int(r.get("Speed", 0)), int(r.get("NumVpnSessions", 0)), r))
     eligible = []
     remote_checked = remote_mismatch = 0
     mismatch_hosts = set()
@@ -526,14 +564,9 @@ def build_country_pool(raw, country, top_n, min_main, tcp_only):
     rows = eligible
     pub = [x for x in rows if x[3]["HostName"].startswith("public-vpn")]
     oth = [x for x in rows if not x[3]["HostName"].startswith("public-vpn")]
-    # Wider candidate net than the final pool, keeping the public-vpn preference:
-    # up to 6 public, and whatever public is short of that quota is backfilled
-    # from the others, up to TOP_N+CAND_EXTRA total. (Countries with few or no
-    # public-vpn nodes used to silently lose up to 6 candidate slots here.)
-    cand_n = top_n + CAND_EXTRA
-    picked_pub = pub[:min(6, cand_n)]
-    rows = picked_pub + oth[:cand_n - len(picked_pub)]
-    rows.sort(key=lambda x: -x[0])
+    # Every eligible volunteer row is checked. Public-vpn rows are retained as
+    # a final backup tier and never consume volunteer candidate slots.
+    rows = oth + pub
 
     verdicts, check_degraded, check_elapsed = ip_check([r["IP"] for (_, _, _, r) in rows])
 
@@ -549,12 +582,27 @@ def build_country_pool(raw, country, top_n, min_main, tcp_only):
 
     # Main pool: clean first, then proxy-only, then unknown -- each tier by Score.
     # Hosting-flagged nodes are spares, only topping the pool up to MIN_MAIN.
-    ordered = sorted(rows, key=lambda x: (_tier(x), -x[0]))
-    main_pool = [x for x in ordered if _tier(x) < 3][:top_n]
+    def quality_key(x):
+        # Keep purity tier first; fast mode uses measured throughput, while
+        # clean mode keeps Score as a stability tie breaker.
+        return (_tier(x), -(x[1] if quality == "fast" else x[0]), -x[0], -x[2])
+    ordered = sorted(rows, key=quality_key)
+    # public-vpn (university relay segment) never takes a main-pool slot;
+    # it only backfills as a labelled spare below.
+    volunteers = [x for x in ordered
+                  if not x[3].get("HostName", "").startswith("public-vpn")]
+    if quality == "clean":
+        main_pool = [x for x in volunteers if _tier(x) == 0][:top_n]
+    else:
+        main_pool = [x for x in volunteers if _tier(x) < 3][:top_n]
     spares = []
-    if len(main_pool) < min_main:
+    if quality != "clean" and len(main_pool) < top_n:
         flagged_sorted = sorted((x for x in rows if _tier(x) == 3), key=lambda x: -x[0])
-        spares = flagged_sorted[: min_main - len(main_pool)]
+        spares = flagged_sorted[: top_n - len(main_pool)]
+    if quality != "clean" and len(main_pool) + len(spares) < top_n:
+        public_sorted = sorted((x for x in rows if x[3].get("HostName", "").startswith("public-vpn")
+                                and x not in spares), key=lambda x: -x[0])
+        spares += public_sorted[:top_n - len(main_pool) - len(spares)]
     rows = main_pool + spares
     spare_ips = {r["IP"] for (_, _, _, r) in spares}
 
@@ -628,6 +676,13 @@ def parse_countries(spec):
             out.append(c)
     return out
 
+def expand_countries(country=None, preset=None):
+    if preset:
+        if preset not in COUNTRY_PRESETS:
+            raise ValueError("unknown preset %s" % preset)
+        return list(COUNTRY_PRESETS[preset])
+    return parse_countries(country or "JP,KR")
+
 
 def main():
     ap = argparse.ArgumentParser(
@@ -635,10 +690,15 @@ def main():
     ap.add_argument("--country", default="JP,KR",
                     help="country code(s), comma-separated (default: JP,KR dual pool; "
                          "RU/TH are thin spare pools; single code = legacy single pool)")
+    ap.add_argument("--preset", choices=sorted(COUNTRY_PRESETS), help="named country set; overrides --country")
+    ap.add_argument("--scenario", choices=sorted(SCENARIOS), help="scenario preset: privacy, ai, streaming, gaming, shopping, devtest, rotation")
+    ap.add_argument("--interval", type=int, help="health check interval seconds (capped at 30 for recovery target)")
+    ap.add_argument("--quality", choices=("clean", "balanced", "fast"), default="balanced",
+                    help="selection tier: clean, balanced (default), or speed-first fast")
     ap.add_argument("--out", default=None,
                     help="output YAML path (default: vpngate-{countries}.yaml)")
-    ap.add_argument("--top-n", type=int, default=8,
-                    help="main pool size per country (default: 8)")
+    ap.add_argument("--top-n", type=int, default=16,
+                    help="main pool size per country (default: 16)")
     ap.add_argument("--min-main", type=int, default=3,
                     help="main pool floor per country; hosting-flagged spares only "
                          "top up to this (default: 3)")
@@ -656,7 +716,17 @@ def main():
                     help="ignore any UR proxy config (env/file)")
     ap.add_argument("--tcp-only", action="store_true",
                     help="drop proto: udp nodes (needed when the dialer front cannot carry UDP, e.g. form 4 Worker front)")
+    ap.add_argument("--state", default=None, help="pool accumulation state (default: <out>.state.json)")
+    ap.add_argument("--no-state", action="store_true", help="disable accumulated snapshot state")
     args = ap.parse_args()
+    if args.scenario:
+        country, quality, top_n, interval, _ = SCENARIOS[args.scenario]
+        args.country, args.preset, args.quality, args.top_n = country, None, quality, top_n
+        args.interval = interval
+    if args.interval is None:
+        args.interval = RECOVERY_INTERVAL
+    if not 5 <= args.interval <= 300:
+        ap.error("--interval must be in 5..300")
     if args.top_n < 1:
         ap.error("--top-n must be >= 1")
     if args.min_main < 0:
@@ -676,18 +746,29 @@ def main():
                       "location/proxy on ur.io, config not overwritten",
                       file=sys.stderr)
                 return 1
-    countries = parse_countries(args.country)
+    try:
+        countries = expand_countries(args.country, args.preset)
+    except ValueError as e:
+        ap.error(str(e))
     if not countries:
         print("ERROR: no country given", file=sys.stderr); return 1
     out_path = args.out or "vpngate-%s.yaml" % "-".join(c.lower() for c in countries)
 
     raw = fetch_csv_text(args.csv)
+    state_path = None if args.no_state else (args.state or out_path + ".state.json")
+    try:
+        with open(state_path, encoding="utf-8") if state_path else io.StringIO("{}"): state = json.load(_)
+    except Exception:
+        state = {}
     all_proxies, all_names, all_report = [], [], []
     per_country = {}
     verdicts_all, degraded_any, elapsed_total = {}, False, 0.0
     for country in countries:
         proxies, names, report, verdicts, degraded, elapsed = build_country_pool(
-            raw, country, args.top_n, args.min_main, args.tcp_only)
+            raw, country, args.top_n, args.min_main, args.tcp_only, args.quality, state)
+        bucket = state.setdefault(country, {})
+        for item in report:
+            bucket[item["ip"]] = {"ip": item["ip"], "last_seen": time.time(), "row": next((x[3] for x in parse_rows(raw, country) if x[3].get("IP") == item["ip"]), None)}
         per_country[country] = names
         all_proxies += proxies; all_names += names; all_report += report
         verdicts_all.update(verdicts)
@@ -713,6 +794,7 @@ def main():
         return "\n".join('      - "%s"' % n for n in names)
 
     single = len(countries) == 1
+    check_interval = min(RECOVERY_INTERVAL, getattr(args, "interval", RECOVERY_INTERVAL))
     groups = []
     auto_names = []
     for country in countries:
@@ -725,22 +807,22 @@ def main():
     type: url-test
     url: "https://1.1.1.1/cdn-cgi/trace"
     expected-status: 200
-    interval: 180
+    interval: %d
     tolerance: 80
     lazy: false
     proxies:
-%s""" % (gname, group_list(names)))
+%s""" % (gname, check_interval, group_list(names)))
     if not single and len(auto_names) > 1:
         members = auto_names + ([UR_PROXY_NAME] if ur_url else [])
         groups.append("""  - name: "自动切换"
     type: fallback
     url: "https://1.1.1.1/cdn-cgi/trace"
     expected-status: 200
-    interval: 180
+    interval: %d
     lazy: false
     proxies:
 %s
-      - REJECT""" % group_list(members))
+      - REJECT""" % (check_interval, group_list(members)))
     if len(auto_names) == 1 and auto_names[0] != "自动切换":
         # one country came up empty: keep the DNS-referenced group name
         groups[0] = groups[0].replace('name: "%s"' % auto_names[0],
@@ -754,11 +836,11 @@ def main():
     type: fallback
     url: "https://1.1.1.1/cdn-cgi/trace"
     expected-status: 200
-    interval: 180
+    interval: %d
     lazy: false
     proxies:
 %s
-      - REJECT""" % group_list(members))
+      - REJECT""" % (check_interval, group_list(members)))
     sel_members = (["自动切换总"] if ur_url and (single or len(auto_names) <= 1)
                    else ["自动切换"] if auto_names else [UR_PROXY_NAME])
     sel_members += [g for g in auto_names if g not in sel_members]
@@ -804,6 +886,9 @@ rules:
 
     # 0600: the YAML can carry the UR credential and node keys.
     _atomic_write_text(out_path, yaml)
+    if state_path:
+        try: _atomic_write_text(state_path, json.dumps(state, ensure_ascii=False))
+        except Exception as e: print("WARN: state save failed: %s" % e, file=sys.stderr)
 
     main_ok = sum(1 for x in all_report if x["tier"] == "main")
     spare_ok = sum(1 for x in all_report if x["tier"] == "spare")
@@ -815,8 +900,10 @@ rules:
         "country": countries[0] if single else ",".join(countries),
         "out": out_path,
         "ur_fallback": bool(ur_url),
-        "backup_names": [entry["name"] for entry in all_report
-                         if entry["host"].startswith("public-vpn") or entry["tier"] == "spare"],
+        "backup_names": list(dict.fromkeys(entry["name"] for entry in all_report
+                         if entry["host"].startswith("public-vpn")))[:max(1, len(countries))],
+        "spare_names": list(dict.fromkeys(entry["name"] for entry in all_report
+                         if entry["tier"] == "spare")),
         "ip_check": {
             "sources": ["ip-api.com/batch (proxy/hosting)"],
             "degraded": degraded_any,

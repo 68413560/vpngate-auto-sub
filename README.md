@@ -1,10 +1,13 @@
 # vpngate-home：日韩家宽技能包
 
-中文 | [English](README.en.md) · 版本 v0.6.0
+网关一键部署（境外 Linux 小机，需 root，配置与密钥自动生成）：`sudo bash scripts/install.sh`；先看将做什么用 `--dry-run`，装完自检用 `--doctor`，失败自动回滚。手动部署步骤仍见 [SKILL.md](SKILL.md)。
+
+中文 | [English](README.en.md) · 版本 v0.8.0
 
 [![GitHub stars](https://img.shields.io/github/stars/erick-hj010/vpngate-auto-sub?cacheSeconds=60)](https://github.com/erick-hj010/vpngate-auto-sub/stargazers)
 
 把 VPN Gate 的公开志愿者节点，变成能长期用的日韩家庭宽带出口：JP+KR 双池自动筛选、实测存活、自动换班、自动保鲜，每国一个钉死入口。出口是日本/韩国居民家的宽带，不是机房 IP。覆盖日韩两国（俄泰小池备胎可选）；可选 URnetwork 兜底出口——池全灭或需日韩以外国家时明示降级（免费邮箱注册、免费档 30 GiB/天，慢、IP 不钉死，钉死活不走它）。本仓库是技能包——给智能体执行，人也能照着做；只含脚本与模板，不含任何节点数据和现成订阅。
+支持 `--preset` 国家预设与 `--quality clean|balanced|fast` 选优分档，薄池自动降级。
 
 ## 获取
 
@@ -78,7 +81,7 @@ python3 scripts/console.py --report report.json --config sub.yaml \
 - 重要账号、密码、支付永不走这条线；它只配侦察、比价、注册前线
 - 客户端内核必须 ≥ Mihomo 1.19.34，旧版不认 OpenVPN 节点、导入全红先升级客户端（手机 FlClash、桌面 Clash Verge Rev 均可，Verge 注意内核版本与 Merge/Script 增强覆盖，见 SKILL.md「客户端：Clash Verge」节）
 
-节点来源：VPN Gate（筑波大学公开学术项目）公开清单。IP 检测：ip-api.com（proxy/hosting 字段）。
+节点来源：VPN Gate（筑波大学公开学术项目）公开清单。日本与国际官方 API 默认并集；第三方 jsDelivr 镜像默认关闭，设置 `VPNGATE_USE_MIRROR=1` 才并集（自担第三方来源风险，镜像行仍过同一校验与测活）。IP 检测：ip-api.com（proxy/hosting 字段）。
 
 ## 安全
 
@@ -87,3 +90,10 @@ python3 scripts/console.py --report report.json --config sub.yaml \
 ## More Agent Skills
 
 - [agent-temp-mail](https://github.com/erick-hj010/agent-temp-mail) — 给 AI 编程智能体用的零配置 Auth 端到端测试收件箱：自己建测试邮箱、等信、提取验证码，跑通 Supabase/Clerk/Resend 公网发信链路的 E2E 测试。`npx skills add erick-hj010/agent-temp-mail`
+# v0.8.0 池子加厚
+
+默认池深为每国 16，全部合格节点参与信誉校验；hosting/public-vpn 以“备胎”明示。多端点并集、72 小时快照 state 和漏斗报告可解释池子来源与纯净度。VPN Gate 仍是部分志愿者清单。
+
+手机国内连接：多前置自动切换、HY2/Trojan WS+TLS 网关、订阅拼装与故障自检见 [交付指南](MOBILE.md)。
+
+场景生成可用 `python3 scripts/build_clash.py --scenario privacy`（选项见 SKILL.md）。自托管自动保鲜示例及密钥警告见 SKILL.md；质量报告中的 speed 为 VPN Gate 声明数据，纯净度为 ip-api 标注，并非实测带宽或服务解锁保证。

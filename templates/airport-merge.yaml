@@ -1,132 +1,137 @@
-# ============================================================
-# 机场合并模板（形态一：已有机场订阅时用）
-# ------------------------------------------------------------
-# 链路：手机 → 你的机场节点（前置）→ 日韩家宽节点 → 网站
-# OpenVPN 握手从机场的境外落点发起，不受国内直连干扰；
-# 网站看到的出口 IP 是家宽节点的，不是机场的。
-#
-# 要填的占位符：
-#   <AIRPORT_SUB_URL>   你自己的机场订阅链接（http/https 开头）
-#   proxies 里的家宽节点块：用 scripts/build_clash.py 生成的
-#     vpngate-jp.yaml 里 proxies: 段的节点整块粘贴进来，
-#     每个节点块末尾加一行：dialer-proxy: "前置"
-#     （下面两个示例块已经加好，照样子补齐即可）
-#
-# 三个组的关系：
-#   前置     = 机场节点（订阅自动更新，永远新鲜）
-#   家宽出口 = 静态家宽节点组（靠冗余扛衰减，死一个自动换下一个）
-#   总出口   = 家宽优先；家宽全灭时自动落回机场直连，不断网
-# ============================================================
-
+# 多前置模板；完整自动拼装路径见 MOBILE.md。家宽节点 dialer-proxy: 前置
 mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
 ipv6: false
-# DNS 跟随节点选择，家宽全灭时也使用所选的回退出口。
-# 不写这段，域名会在本地或机场落点解析，出口再干净也会被 DNS 出卖。
 dns:
   enable: true
   ipv6: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   nameserver:
-    - https://8.8.8.8/dns-query#节点选择
-    - https://1.1.1.1/dns-query#节点选择
+  - https://8.8.8.8/dns-query#节点选择
+  - https://1.1.1.1/dns-query#节点选择
   default-nameserver:
-    - 223.5.5.5
-
+  - 223.5.5.5
 proxy-providers:
   airport:
     type: http
-    url: "<AIRPORT_SUB_URL>"
+    url: <AIRPORT_SUB_URL>
     interval: 86400
     path: ./airport.yaml
     health-check:
       enable: true
-      url: "https://1.1.1.1/cdn-cgi/trace"
+      url: https://1.1.1.1/cdn-cgi/trace
       expected-status: 200
-      interval: 180
-
+      interval: 30
 proxies:
-  # ---- 家宽节点（静态写入，来自 build_clash.py 的产出） ----
-  - name: "JP-vpn000000000"
-    type: openvpn
-    server: 203.0.113.10
-    port: 1194
-    proto: udp
-    udp: true
-    username: "vpn"
-    password: "vpn"
-    cipher: AES-128-CBC
-    data-ciphers: [AES-128-CBC]
-    data-ciphers-fallback: AES-128-CBC
-    auth: SHA1
-    comp-lzo: "no"
-    ca: |
-      -----BEGIN CERTIFICATE-----
-      <节点证书 PEM 内容，粘贴 build_clash.py 产出的整块>
-      -----END CERTIFICATE-----
-    dialer-proxy: "前置"
-  - name: "JP-vpn111111111"
-    type: openvpn
-    server: 203.0.113.11
-    port: 1195
-    proto: udp
-    udp: true
-    username: "vpn"
-    password: "vpn"
-    cipher: AES-128-CBC
-    data-ciphers: [AES-128-CBC]
-    data-ciphers-fallback: AES-128-CBC
-    auth: SHA1
-    comp-lzo: "no"
-    ca: |
-      -----BEGIN CERTIFICATE-----
-      <节点证书 PEM 内容，粘贴 build_clash.py 产出的整块>
-      -----END CERTIFICATE-----
-    dialer-proxy: "前置"
-  # 家宽节点尽量多放：8 个起步，多多益善，冗余就是可用时长。
+- name: JP-vpn000000000
+  type: openvpn
+  server: 203.0.113.10
+  port: 1194
+  proto: tcp
+  udp: false
+  username: vpn
+  password: vpn
+  cipher: AES-128-CBC
+  data-ciphers:
+  - AES-128-CBC
+  data-ciphers-fallback: AES-128-CBC
+  auth: SHA1
+  comp-lzo: 'no'
+  ca: '-----BEGIN CERTIFICATE-----
 
+    <节点证书 PEM 内容，粘贴 build_clash.py 产出的整块>
+
+    -----END CERTIFICATE-----
+
+    '
+  dialer-proxy: 前置
+- name: JP-vpn111111111
+  type: openvpn
+  server: 203.0.113.11
+  port: 1195
+  proto: tcp
+  udp: false
+  username: vpn
+  password: vpn
+  cipher: AES-128-CBC
+  data-ciphers:
+  - AES-128-CBC
+  data-ciphers-fallback: AES-128-CBC
+  auth: SHA1
+  comp-lzo: 'no'
+  ca: '-----BEGIN CERTIFICATE-----
+
+    <节点证书 PEM 内容，粘贴 build_clash.py 产出的整块>
+
+    -----END CERTIFICATE-----
+
+    '
+  dialer-proxy: 前置
+- name: Worker-A
+  type: vless
+  server: front-a.example.com
+  port: 443
+  uuid: <UUID-A>
+  tls: true
+  servername: front-a.example.com
+  network: ws
+  udp: false
+  ws-opts:
+    path: /
+    headers:
+      Host: front-a.example.com
+- name: Worker-B
+  type: vless
+  server: front-b.example.net
+  port: 443
+  uuid: <UUID-B>
+  tls: true
+  servername: front-b.example.net
+  network: ws
+  udp: false
+  ws-opts:
+    path: /
+    headers:
+      Host: front-b.example.net
 proxy-groups:
-  # 前置：机场节点组，订阅由客户端自动定时拉取更新
-  - name: "前置"
-    type: url-test
-    url: "https://1.1.1.1/cdn-cgi/trace"
-    expected-status: 200
-    interval: 180
-    tolerance: 80
-    lazy: false
-    use:
-      - airport
-  # 家宽出口：静态家宽节点，自动测速选活的
-  - name: "家宽出口"
-    type: url-test
-    url: "https://1.1.1.1/cdn-cgi/trace"
-    expected-status: 200
-    interval: 180
-    tolerance: 80
-    lazy: false
-    proxies:
-      - "JP-vpn000000000"
-      - "JP-vpn111111111"
-  # 总出口：家宽优先，全灭降级机场直连
-  - name: "总出口"
-    type: fallback
-    url: "https://1.1.1.1/cdn-cgi/trace"
-    expected-status: 200
-    interval: 180
-    lazy: false
-    proxies:
-      - "家宽出口"
-      - "前置"
-      - REJECT
-  - name: "节点选择"
-    type: select
-    proxies:
-      - "总出口"
-      - "家宽出口"
-      - "前置"
-
+- name: 前置
+  type: fallback
+  proxies:
+  - Worker-A
+  - Worker-B
+  - REJECT
+  url: https://1.1.1.1/cdn-cgi/trace
+  interval: 30
+  lazy: false
+  timeout: 3000
+  use:
+  - airport
+- name: 家宽出口
+  type: url-test
+  url: https://1.1.1.1/cdn-cgi/trace
+  expected-status: 200
+  interval: 30
+  tolerance: 80
+  lazy: false
+  proxies:
+  - JP-vpn000000000
+  - JP-vpn111111111
+- name: 总出口
+  type: fallback
+  url: https://1.1.1.1/cdn-cgi/trace
+  expected-status: 200
+  interval: 30
+  lazy: false
+  proxies:
+  - 家宽出口
+  - REJECT
+- name: 节点选择
+  type: select
+  proxies:
+  - 总出口
+  - 家宽出口
 rules:
-  - MATCH,节点选择
+- MATCH,节点选择

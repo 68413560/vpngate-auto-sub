@@ -1,0 +1,35 @@
+# Independent Mihomo process; replace placeholders. See MOBILE.md.
+mode: rule
+log-level: warning
+listeners:
+  - name: hy-auto
+    type: hysteria2
+    listen: 0.0.0.0
+    port: 8443
+    users:
+      phone: <HY_PASSWORD>
+    obfs: salamander
+    obfs-password: <OBFS_PASSWORD>
+    certificate: ./server.crt
+    private-key: ./server.key
+    proxy: gateway-auto
+  - name: trojan-auto
+    type: trojan
+    listen: 0.0.0.0
+    port: 8443
+    users:
+      - username: phone
+        password: <TROJAN_PASSWORD>
+    ws-path: /mobile
+    certificate: ./server.crt
+    private-key: ./server.key
+    proxy: gateway-auto
+proxies:
+  - name: gateway-auto
+    type: ss
+    server: 127.0.0.1
+    port: 443
+    cipher: chacha20-ietf-poly1305
+    password: <EXISTING_SS_PASSWORD>
+rules:
+  - MATCH,REJECT

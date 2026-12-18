@@ -1,0 +1,27 @@
+proxies:
+- name: Worker-A
+  type: vless
+  server: front-a.example.com
+  port: 443
+  uuid: <UUID-A>
+  tls: true
+  servername: front-a.example.com
+  network: ws
+  udp: false
+  ws-opts:
+    path: /
+    headers:
+      Host: front-a.example.com
+- name: Worker-B
+  type: vless
+  server: front-b.example.net
+  port: 443
+  uuid: <UUID-B>
+  tls: true
+  servername: front-b.example.net
+  network: ws
+  udp: false
+  ws-opts:
+    path: /
+    headers:
+      Host: front-b.example.net

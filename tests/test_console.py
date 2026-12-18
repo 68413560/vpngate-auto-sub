@@ -485,7 +485,8 @@ proxy-groups:
             status = self.request(url, "/api/status")[2]
             self.assertEqual(status["summary"], {"total": 4, "main": 2, "spare": 1,
                 "purity": {"干净": 1, "proxy标记": 1, "机房": 1, "未知": 1},
-                "average_score": 70.0, "average_speed_mbps": 25.0})
+                "average_score": 70.0, "average_speed_mbps": 25.0,
+                "health": "池子偏薄：主池 2 个，建议开镜像或加国家"})
             self.assertEqual({n["name"]: n["purity"] for n in status["nodes"]},
                 {"clean": "干净", "flagged": "proxy标记", "hosting": "机房", "unknown": "未知"})
             nodes = self.request(url, "/api/nodes")[2]["nodes"]
